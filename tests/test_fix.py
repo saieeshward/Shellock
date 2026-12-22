@@ -77,3 +77,11 @@ def test_dry_run_asks_nothing(monkeypatch):
     assert out.exit_code == 0, out.output
     assert "python-telegram-bot" in out.output
     assert "Edit name?" not in out.output
+
+
+def test_init_stops_when_node_is_missing(monkeypatch):
+    monkeypatch.setattr("shellock_core.core.onboarding.needs_onboarding", lambda: False)
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    out = CliRunner().invoke(app, ["init", "express api", "--template", "--yes"])
+    assert out.exit_code == 1, out.output
+    assert "not installed" in out.output

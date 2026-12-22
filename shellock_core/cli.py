@@ -360,11 +360,12 @@ def init(
         active_module.blocked_patterns,
     )
 
-    # Nothing can be run (e.g. the requested Python is missing): say why and stop.
-    if not validated:
+    # A tool that is needed is missing (Python, Node): say why and stop
+    missing = any(w.get("level") == "error" for w in warnings)
+    if not validated or (missing and not dry_run):
         for w in warnings:
             ui.show_warning(w.get("message", ""))
-        if any(w.get("level") == "error" for w in warnings):
+        if missing:
             ui.show_error("Nothing was run.")
             raise typer.Exit(1)
         ui.show_info("Nothing to run.")
