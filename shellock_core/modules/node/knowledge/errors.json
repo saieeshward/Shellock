@@ -1,5 +1,27 @@
 [
   {
+    "match": "Cannot use import statement outside a module",
+    "fix": "The file uses import, but Node is reading it as CommonJS. Add \"type\": \"module\" to package.json, or name the file .mjs, or use require(). If the file is TypeScript or a test, run it through a tool that understands it (for example tsx).",
+    "docs": "https://nodejs.org/api/esm.html#enabling"
+  },
+  {
+    "match": "digital envelope routines::unsupported|ERR_OSSL_EVP_UNSUPPORTED",
+    "fix": "An older build tool (often webpack 4) uses a hash that newer Node no longer allows. Upgrade the build tool. As a stopgap, set the legacy OpenSSL option.",
+    "manual": [
+      "export NODE_OPTIONS=--openssl-legacy-provider"
+    ],
+    "docs": "https://github.com/webpack/webpack/issues/14532"
+  },
+  {
+    "match": "gyp ERR! (find Python|stack Error: Could not find any Python)",
+    "fix": "A native module is being compiled and node-gyp cannot find Python. Install Python 3, or point npm at the one you have with npm_config_python.",
+    "manual": [
+      "sudo apt install python3 make g++              # Debian/Ubuntu",
+      "export npm_config_python=/path/to/python3"
+    ],
+    "docs": "https://github.com/nodejs/node-gyp#installation"
+  },
+  {
     "match": "ERESOLVE unable to resolve dependency tree",
     "fix": "Peer dependency conflict. Try: npm install --legacy-peer-deps",
     "docs": "https://docs.npmjs.com/cli/v10/commands/npm-install#strict-peer-deps"

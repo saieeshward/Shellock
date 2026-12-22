@@ -280,6 +280,20 @@ class NodeModule(ShellockModule):
                 "reasoning": "Peer dependency conflict. Using --legacy-peer-deps to resolve.",
             }
 
+        port = re.search(r"EADDRINUSE[^\n]*?:(\d{2,5})\b", stderr)
+        if port:
+            number = port.group(1)
+            return {
+                "action": "configure",
+                "commands": [],
+                "reasoning": (
+                    f"Port {number} is already in use. Stop the program that has it, or "
+                    "start your server on another port."
+                ),
+                "manual": [f"lsof -i :{number}     # shows which program has it",
+                           f"PORT={int(number) + 1} npm start   # if your app reads PORT"],
+            }
+
         # Module not found
         match = re.search(r"Cannot find (?:module|package) ['\"]([^'\"]+)['\"]", stderr)
         if match:

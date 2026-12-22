@@ -318,6 +318,27 @@ class PythonModule(ShellockModule):
         if match:
             return self._diagnose_import_error(match.group(1), context)
 
+        cannot = re.search(r"cannot import name '(\w+)' from '([\w.]+)'", stderr)
+        if cannot:
+            what, where = cannot.group(1), cannot.group(2)
+            return {
+                "action": "configure",
+                "commands": [],
+                "reasoning": (
+                    f"'{where}' is installed but has no '{what}': the version does not "
+                    "match what the importing code expects. Pin an older version of "
+                    f"'{where}', or upgrade the package that imports it. If '{where}' is "
+                    "your own module, check the name and look for a circular import."
+                ),
+            }
+
+        # No build of that requirement for this Python
+        missing = re.search(
+            r"Could not find a version that satisfies the requirement (\S+)"
+            r"(?: \(from versions: ([^)]*)\))?", stderr)
+        if missing:
+            return self._diagnose_no_version(missing.group(1), missing.group(2))
+
         # Version conflict
         if "VersionConflict" in stderr or "dependency resolver" in stderr:
             return self._diagnose_version_conflict(stderr, context)
@@ -420,6 +441,32 @@ class PythonModule(ShellockModule):
             d.metadata["Name"].lower(): d.version
             for d in importlib.metadata.distributions(path=folders)
             if d.metadata["Name"] is not None
+        }
+
+    def _diagnose_no_version(self, requirement: str, offered: str | None) -> dict[str, Any]:
+        name = re.split(r"[<>=!~\[;]", requirement)[0]
+        here = f"Python {sys.version_info.major}.{sys.version_info.minor}"
+        reason = f"pip found nothing that satisfies '{requirement}'."
+        if offered and offered.strip() == "none":
+            reason += (
+                " It offered none at all (from versions: none): the name may be "
+                "misspelt, the package may not support your Python version or system, "
+                "or pip could not reach the index."
+            )
+        else:
+            if offered:
+                latest = ", ".join(v.strip() for v in offered.split(",")[-5:])
+                reason += f" Newest versions it offers: {latest}."
+            reason += (
+                " The version you asked for has no build for this Python. Ask for a "
+                "newer version, or use the Python version that release supports."
+            )
+        reason += f" (Shellock runs on {here}; your project's Python may differ.)"
+        return {
+            "action": "configure",
+            "commands": [],
+            "reasoning": reason,
+            "manual": ["python --version", f"python -m pip index versions {name}"],
         }
 
     def _diagnose_version_conflict(self, stderr: str, context: dict[str, Any]) -> dict[str, Any] | None:
