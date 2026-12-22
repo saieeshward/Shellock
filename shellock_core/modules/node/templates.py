@@ -8,6 +8,8 @@ Each template has:
 
 from __future__ import annotations
 
+import re
+
 TEMPLATES: dict[str, dict] = {
     "react": {
         "label": "Frontend Development (React)",
@@ -260,7 +262,10 @@ def match_template(description: str) -> dict | None:
     best_score = 0
 
     for key, tmpl in TEMPLATES.items():
-        score = sum(1 for kw in tmpl["keywords"] if kw in desc_lower)
+        score = sum(
+            1 for kw in tmpl["keywords"]
+            if re.search(rf"(?<![a-z]){re.escape(kw)}s?(?![a-z])", desc_lower)
+        )
         if score > best_score:
             best_score = score
             best_key = key

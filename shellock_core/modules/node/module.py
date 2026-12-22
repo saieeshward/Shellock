@@ -20,6 +20,13 @@ from typing import Any
 from shellock_core.module_base import ShellockModule
 from shellock_core.modules.python.packages import COMMON_LOCAL_NAMES, is_local
 
+_NEEDED_TO_RUN = {
+    "react": ["react-dom"],
+    "next": ["react", "react-dom"],
+    "@nestjs/core": ["@nestjs/common", "@nestjs/platform-express", "reflect-metadata", "rxjs"],
+    "@angular/core": ["@angular/common", "@angular/compiler", "@angular/platform-browser",
+                      "rxjs", "zone.js"],
+}
 _NPM_NAME = re.compile(r"^(@[a-z0-9~-][a-z0-9._~-]*/)?[a-z0-9~-][a-z0-9._~-]*$", re.IGNORECASE)
 _NODE_BUILTINS = set(
     "assert async_hooks buffer child_process cluster console constants crypto dgram "
@@ -184,29 +191,43 @@ class NodeModule(ShellockModule):
         if version_match:
             runtime = version_match.group(1)
 
-        # Match a use-case template
-        tmpl = match_template(description)
-        if tmpl:
-            pkg_names = {p["name"] for p in tmpl["packages"]}
-            extra_names = self._parse_packages_from_description(description)
-            extra_pkgs = [{"name": p} for p in extra_names if p not in pkg_names]
-            packages = tmpl["packages"] + extra_pkgs
-            reasoning = f"Matched '{tmpl['label']}' template from your description."
+        # Install what is named, plus what a named framework needs to run
+        packages = self._parse_packages_from_description(description)
+        needed = [
+            dep for name in packages for dep in _NEEDED_TO_RUN.get(name, [])
+            if dep not in packages
+        ]
+        needed = [n for n in dict.fromkeys(needed)
+                  if not (n == "react-dom" and "react-native" in packages)]
+        packages += needed
+        if packages:
+            reasoning = "Installing what your description names."
+            if needed:
+                reasoning += f" Added because it is needed to run: {', '.join(needed)}."
         else:
-            extra_names = self._parse_packages_from_description(description)
-            packages = [{"name": p} for p in extra_names]
-            reasoning = f"Parsed from description: '{description}'"
+            reasoning = "Your description names no package, so only the project is initialised."
+
+        # A matching template only supplies ideas; none of them are installed
+        tmpl = match_template(description)
+        suggested = [p["name"] for p in tmpl["packages"] if p["name"] not in packages] if tmpl else []
+        packages = [{"name": n} for n in packages]
 
         return {
             "env_id": env_id,
             "module": "node",
             "runtime_version": runtime,
             "packages": packages,
+            "suggested": suggested,
             "reasoning": reasoning,
         }
 
     def validate_spec(self, spec: dict[str, Any]) -> list[dict[str, Any]]:
         warnings = []
+        if spec.get("suggested"):
+            warnings.append({
+                "level": "info",
+                "message": f"Optional, not installed: {', '.join(spec['suggested'])}",
+            })
         introspection = self.introspect(".")
 
         if not introspection.get("node_available"):
@@ -363,38 +384,60 @@ class NodeModule(ShellockModule):
         }
 
     def _parse_packages_from_description(self, description: str) -> list[str]:
+        """The packages a natural-language description names, in order."""
         known_packages = {
-            "react", "next", "vue", "angular", "svelte",
-            "express", "fastify", "koa", "nestjs", "hapi",
+            "react", "react-dom", "react-router-dom", "react-native", "next", "nuxt",
+            "vue", "vue-router", "pinia", "svelte", "zustand",
+            "express", "fastify", "koa", "helmet", "morgan", "cors", "multer",
             "typescript", "ts-node", "tsx",
-            "eslint", "prettier", "jest", "vitest", "mocha",
+            "eslint", "prettier", "jest", "vitest", "mocha", "supertest",
+            "cypress", "playwright",
             "webpack", "vite", "rollup", "esbuild", "turbo",
             "tailwindcss", "sass", "less",
-            "axios", "node-fetch", "got",
-            "mongoose", "prisma", "sequelize", "typeorm",
+            "axios", "node-fetch", "got", "graphql",
+            "mongoose", "mongodb", "pg", "redis", "ioredis",
+            "prisma", "sequelize", "typeorm",
+            "passport", "jsonwebtoken", "bcrypt", "winston",
             "nodemon", "pm2", "dotenv",
             "socket.io", "ws",
             "zod", "joi", "yup",
+            "electron", "commander", "chalk", "inquirer", "ethers", "hardhat",
         }
 
         # Aliases: common user terms → actual package names
         aliases = {
             "next.js": "next",
             "nextjs": "next",
+            "react.js": "react",
+            "reactjs": "react",
+            "vue.js": "vue",
+            "vuejs": "vue",
+            "express.js": "express",
             "tailwind": "tailwindcss",
-            "nest": "nestjs",
+            "nest": "@nestjs/core",
+            "nestjs": "@nestjs/core",
+            "nest.js": "@nestjs/core",
+            "angular": "@angular/core",
+            "hapi": "@hapi/hapi",
             "socket": "socket.io",
+            "mongo": "mongodb",
+            "postgres": "pg",
+            "postgresql": "pg",
+            "jwt": "jsonwebtoken",
+            "telegram": "telegraf",
+            "discord": "discord.js",
         }
 
-        words = re.findall(r'[\w.-]+', description.lower())
+        text = description.lower().replace("react native", "react-native react")
+        text = re.sub(r"(?<![\w.])\.env\b", " dotenv ", text)
+        text = re.sub(r"\bmern\b", " mongodb express react ", text)
         found = []
-        for word in words:
-            if word in known_packages:
-                found.append(word)
-            elif word in aliases:
-                found.append(aliases[word])
+        for word in re.findall(r"[\w.-]+", text):
+            word = word.strip(".-")
+            if word in known_packages or word in aliases:
+                found.append(aliases.get(word, word))
 
-        return found if found else []
+        return list(dict.fromkeys(found))
 
 
 # ── Module-level helpers ─────────────────────────────────────

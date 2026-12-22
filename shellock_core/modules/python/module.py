@@ -164,26 +164,34 @@ class PythonModule(ShellockModule):
         if version_match:
             runtime = version_match.group(1)
 
-        # Match a use-case template
-        tmpl = match_template(description)
-        if tmpl:
-            # Start from template packages, then merge any explicitly named extras
-            pkg_names = {p["name"] for p in tmpl["packages"]}
-            extra_names = self._parse_packages_from_description(description)
-            extra_pkgs = [{"name": p} for p in extra_names if p not in pkg_names]
-            packages = tmpl["packages"] + extra_pkgs
-            reasoning = f"Matched '{tmpl['label']}' template from your description."
+        # Install what is named, plus what a named framework needs to run
+        packages = self._parse_packages_from_description(description)
+        needed = [
+            dep for name in packages for dep in _NEEDED_TO_RUN.get(name, [])
+            if dep not in packages
+        ]
+        packages += needed
+        if packages:
+            reasoning = "Installing what your description names."
+            if needed:
+                reasoning += f" Added because it is needed to run: {', '.join(needed)}."
         else:
-            # Fallback: keyword scan only
-            extra_names = self._parse_packages_from_description(description)
-            packages = [{"name": p} for p in extra_names]
-            reasoning = f"Parsed from description: '{description}'"
+            reasoning = "Your description names no package, so only the environment is created."
+
+        # A matching template only supplies ideas; none of them are installed
+        tmpl = match_template(description)
+        suggested = [p["name"] for p in tmpl["packages"]] if tmpl else []
+        if _WEB_FRAMEWORKS.intersection(packages):
+            suggested = [n for n in suggested if n not in _WEB_FRAMEWORKS | {"uvicorn"}]
+        suggested = [n for n in suggested if n not in packages]
+        packages = [{"name": n} for n in packages]
 
         return {
             "env_id": env_id,
             "module": "python",
             "runtime_version": runtime or f"{sys.version_info.major}.{sys.version_info.minor}",
             "packages": packages,
+            "suggested": suggested,
             "env_path": str(Path.home() / ".shellock" / "envs" / env_id),
             "reasoning": reasoning,
         }
@@ -191,6 +199,19 @@ class PythonModule(ShellockModule):
     def validate_spec(self, spec: dict[str, Any]) -> list[dict[str, Any]]:
         """Cross-check spec against installed packages."""
         warnings = []
+        if spec.get("suggested"):
+            warnings.append({
+                "level": "info",
+                "message": f"Optional, not installed: {', '.join(spec['suggested'])}",
+            })
+        if any(
+            (p.get("name") if isinstance(p, dict) else p) == "playwright"
+            for p in spec.get("packages", [])
+        ):
+            warnings.append({
+                "level": "info",
+                "message": "Playwright also needs a browser: run 'playwright install chromium' in the environment.",
+            })
         introspection = self.introspect(".")
         installed = introspection.get("installed_packages", {})
 
@@ -492,48 +513,53 @@ class PythonModule(ShellockModule):
         return None
 
     def _parse_packages_from_description(self, description: str) -> list[str]:
-        """Extract package names from a natural-language description."""
-        # Known Python packages to look for
+        """The packages a natural-language description names, in order."""
         known_packages = {
             "fastapi", "flask", "django", "uvicorn", "gunicorn",
             "requests", "httpx", "aiohttp",
-            "numpy", "pandas", "scipy", "matplotlib", "seaborn",
-            "scikit-learn", "tensorflow", "pytorch", "torch",
-            "pydantic", "sqlalchemy", "alembic",
-            "celery", "redis", "pytest", "black", "ruff", "mypy",
-            "isort", "flake8", "pylint", "pre-commit",
+            "numpy", "pandas", "polars", "scipy", "matplotlib", "seaborn", "plotly",
+            "tensorflow", "torch", "transformers", "xgboost", "nltk", "spacy",
+            "pydantic", "sqlalchemy", "sqlmodel", "marshmallow", "alembic",
+            "celery", "redis", "pytest", "hypothesis", "coverage",
+            "black", "ruff", "mypy", "isort", "flake8", "pylint", "pre-commit",
             "jupyter", "notebook", "ipython",
-            "pillow", "opencv-python", "beautifulsoup4", "scrapy",
-            "click", "typer", "rich", "textual",
-            "boto3", "google-cloud", "azure",
-            "fastapi-users", "passlib", "python-jose",
+            "scrapy", "selenium", "playwright", "lxml",
+            "click", "typer", "rich", "textual", "tqdm", "pygame",
+            "boto3", "paramiko", "ansible", "openai", "anthropic", "langchain",
+            "fastapi-users", "passlib",
             "streamlit", "gradio", "dash",
         }
+        known = {name: name for name in known_packages}
+        known.update({p.lower(): p for p in packages.IMPORT_TO_PACKAGE.values()})
 
         # Aliases: common user terms → actual package names
-        aliases = {
+        known.update({
             "sklearn": "scikit-learn",
             "postgres": "psycopg2-binary",
             "postgresql": "psycopg2-binary",
             "mongo": "pymongo",
             "mongodb": "pymongo",
             "bs4": "beautifulsoup4",
+            "beautifulsoup": "beautifulsoup4",
             "cv2": "opencv-python",
-        }
+            "opencv": "opencv-python",
+            "pytorch": "torch",
+            "drf": "djangorestframework",
+            "dotenv": "python-dotenv",
+            "telegram": "python-telegram-bot",
+            "discord": "discord.py",
+            "yaml": "pyyaml",
+        })
 
-        words = re.findall(r'[\w-]+', description.lower())
-        found = []
-
-        for word in words:
-            if word in known_packages:
-                found.append(word)
-            elif word in aliases:
-                found.append(aliases[word])
-
-        return found if found else []
+        text = re.sub(r"(?<![\w.])\.env\b", " dotenv ", description.lower())
+        found = [known[w] for w in re.findall(r"[\w-]+", text) if w in known]
+        return list(dict.fromkeys(found))
 
 
 # ── Module-level helpers (used by PythonModule methods) ────────
+
+_NEEDED_TO_RUN = {"fastapi": ["uvicorn"]}
+_WEB_FRAMEWORKS = {"django", "fastapi", "flask"}
 
 
 def _clean_runtime(runtime: Any) -> str | None:

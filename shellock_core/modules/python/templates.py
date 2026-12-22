@@ -8,6 +8,8 @@ Each template has:
 
 from __future__ import annotations
 
+import re
+
 TEMPLATES: dict[str, dict] = {
     "ml": {
         "label": "Machine Learning / Deep Learning",
@@ -101,7 +103,7 @@ TEMPLATES: dict[str, dict] = {
     "scraping": {
         "label": "Web Scraping / Crawling",
         "keywords": [
-            "scraping", "crawling", "scraper", "crawler", "web scraping",
+            "scraping", "scrape", "crawling", "crawl", "scraper", "crawler", "web scraping",
             "data extraction", "spider", "beautifulsoup", "scrapy", "selenium",
             "playwright", "browser automation",
         ],
@@ -142,7 +144,7 @@ TEMPLATES: dict[str, dict] = {
             {"name": "fabric", "reason": "SSH-based remote command execution and deployment"},
             {"name": "paramiko", "reason": "SSH protocol implementation for remote access"},
             {"name": "boto3", "reason": "AWS SDK for cloud resource management"},
-            {"name": "google-cloud", "reason": "GCP SDK for cloud operations"},
+            {"name": "google-cloud-storage", "reason": "GCP SDK for cloud storage"},
             {"name": "docker", "reason": "Docker daemon API client for container management"},
             {"name": "kubernetes", "reason": "Kubernetes API client for cluster management"},
         ],
@@ -191,7 +193,6 @@ TEMPLATES: dict[str, dict] = {
             {"name": "prompt-toolkit", "reason": "interactive prompts and auto-completion"},
             {"name": "colorama", "reason": "cross-platform terminal colour support"},
             {"name": "pyyaml", "reason": "YAML configuration file parsing"},
-            {"name": "tomllib", "reason": "TOML configuration file parsing"},
         ],
     },
     "computer_vision": {
@@ -269,7 +270,10 @@ def match_template(description: str) -> dict | None:
     best_score = 0
 
     for key, tmpl in TEMPLATES.items():
-        score = sum(1 for kw in tmpl["keywords"] if kw in desc_lower)
+        score = sum(
+            1 for kw in tmpl["keywords"]
+            if re.search(rf"(?<![a-z]){re.escape(kw)}s?(?![a-z])", desc_lower)
+        )
         if score > best_score:
             best_score = score
             best_key = key

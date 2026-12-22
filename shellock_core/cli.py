@@ -355,8 +355,11 @@ def init(
     if not validated:
         for w in warnings:
             ui.show_warning(w.get("message", ""))
-        ui.show_error("Nothing was run.")
-        raise typer.Exit(1)
+        if any(w.get("level") == "error" for w in warnings):
+            ui.show_error("Nothing was run.")
+            raise typer.Exit(1)
+        ui.show_info("Nothing to run.")
+        raise typer.Exit(0)
 
     # Single approval screen: spec + commands together (loop for edit/explain)
     if yes or dry_run:

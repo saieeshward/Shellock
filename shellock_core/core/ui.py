@@ -430,6 +430,8 @@ def show_plan_preview(
             elif cmd.impact == Impact.BLOCKED:
                 console.print(f"    [red]✗[/] {cmd.command}  [dim](blocked)[/]")
 
+    if spec.reasoning:
+        console.print(f"\n  {spec.reasoning}", style="dim", markup=False)
     console.print()
 
 
@@ -968,6 +970,8 @@ def _plain_plan_display(
         for cmd in commands:
             label = cmd.impact.value.upper()
             print(f"    [{label}] {cmd.command}")
+    if spec.reasoning:
+        print(f"\n  {spec.reasoning}")
     print()
 
 
