@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import sys
 import urllib.error
 import urllib.request
@@ -285,3 +286,109 @@ def resolve_import(module_name: str, project_path: str = ".") -> dict[str, Any]:
             manual=[f"pip install {top}"],
         )
     return _advice(f"{note} Nothing is proposed.")
+
+
+# ── Answers from the AI, or stored from earlier ────────────────
+
+NODE_BUILTINS = set(
+    "assert async_hooks buffer child_process cluster console constants crypto dgram "
+    "dns domain events fs http http2 https inspector module net os path perf_hooks "
+    "process punycode querystring readline repl stream string_decoder sys timers "
+    "tls trace_events tty url util v8 vm wasi worker_threads zlib".split()
+)
+
+_SHELL_CHARS = re.compile(r"[;&|`$\n\\]")
+_REQUIREMENT = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(\[[\w,.-]*\])?((?:[<>=!~]=?[\w.*+!,<>=~-]*)?)$")
+_HARMLESS_FLAGS = {"-U", "--upgrade", "--legacy-peer-deps", "-D", "--save-dev", "-y"}
+
+
+def check_name(name: str, project_path: str) -> tuple[str | None, str]:
+    """A package name someone else suggested: (name to use or None, why not)."""
+    if name in IMPORT_TO_PACKAGE and name not in IMPORT_TO_PACKAGE.values():
+        return IMPORT_TO_PACKAGE[name], ""
+    if name.lower() in WELL_KNOWN or name in IMPORT_TO_PACKAGE.values():
+        return name, ""
+    if is_stdlib(name):
+        return None, f"'{name}' is part of Python's standard library."
+    if name.lower() in COMMON_LOCAL_NAMES or is_local(name, project_path):
+        return None, f"'{name}' looks like one of your own files."
+    status, note = check_on_pypi(name)
+    return (name, "") if status == "ok" else (None, note)
+
+
+def _screen_command(command: str, module: str, project_path: str) -> tuple[str | None, str]:
+    """The command rebuilt from checked parts, or None and the reason."""
+    refused = f"Left out '{command}'."
+    if _SHELL_CHARS.search(command):
+        return None, refused
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return None, refused
+
+    installer = "pip" if module == "python" else "npm"
+    head = 2
+    if words[:3] in (["python", "-m", "pip"], ["python3", "-m", "pip"]):
+        words = words[2:]
+    if len(words) >= 2 and words[0] in {installer, f"{installer}3"} and words[1] in {"install", "i", "add"}:
+        checked = words[:head]
+        for word in words[head:]:
+            if word in _HARMLESS_FLAGS:
+                checked.append(word)
+            elif module == "node":
+                name = word.rsplit("@", 1)[0] if "@" in word[1:] else word
+                if name in NODE_BUILTINS or name.lower() in COMMON_LOCAL_NAMES or is_local(name, project_path):
+                    return None, f"{refused} '{name}' is not a package to install."
+                if word.startswith("-") or "://" in word or ":" in word:
+                    return None, refused
+                checked.append(word)
+            else:
+                requirement = _REQUIREMENT.match(word)
+                if not requirement:
+                    return None, refused
+                name, why = check_name(requirement.group(1), project_path)
+                if name is None:
+                    return None, f"{refused} {why}"
+                checked.append(name + (requirement.group(2) or "") + requirement.group(3))
+        return shlex.join(checked).replace("'[", "[").replace("]'", "]"), ""
+    if words and words[0] in {"pip", "pip3", "npm", "python", "python3"}:
+        if "install" not in words and "add" not in words:
+            return command, ""
+    # Anything else is left to the module's allowlist and blocked patterns
+    if words and words[0] not in {"pip", "pip3", "npm", "curl", "wget"}:
+        return command, ""
+    return None, refused
+
+
+def screen_fix(fix: dict[str, Any], module: str, project_path: str) -> dict[str, Any]:
+    """A fix from the AI or from storage, with unchecked packages taken out."""
+    commands = fix.get("commands") or []
+    if isinstance(commands, str):
+        commands = [commands]
+    kept, notes = [], []
+    for command in commands:
+        checked, why = _screen_command(str(command).strip(), module, project_path)
+        if checked:
+            kept.append(checked)
+        else:
+            notes.append(why)
+    screened = {**fix, "commands": kept}
+    if notes:
+        screened["reasoning"] = " ".join([str(fix.get("reasoning") or "")] + notes).strip()
+    return screened
+
+
+def screen_packages(specs: list[Any], project_path: str) -> tuple[list[dict[str, Any]], list[str]]:
+    """The same checks for the packages of an AI-written Python environment."""
+    kept, notes = [], []
+    for item in specs:
+        item = dict(item) if isinstance(item, dict) else {"name": str(item)}
+        requirement = _REQUIREMENT.match(str(item.get("name", "")).strip())
+        name, why = (check_name(requirement.group(1), project_path) if requirement
+                     else (None, f"'{item.get('name')}' is not a package name."))
+        if name is None:
+            notes.append(f"Left out '{item.get('name')}'. {why}")
+            continue
+        item["name"] = name + (requirement.group(2) or "") + requirement.group(3)
+        kept.append(item)
+    return kept, notes

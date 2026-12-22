@@ -140,6 +140,7 @@ def init(
     from shellock_core.core import adaptive, context, dispatcher, registry, ui
     from shellock_core.core.llm import LLMClient
     from shellock_core.core.module_loader import detect_modules, get_module
+    from shellock_core.modules.python.packages import screen_packages
     from shellock_core.core.schemas import (
         ActionType,
         Command,
@@ -200,6 +201,7 @@ def init(
     }
 
     # Generate spec (LLM or template)
+    llm_wrote_spec = False
     if template:
         spec_dict = active_module.build_spec(description, full_context)
     else:
@@ -240,6 +242,7 @@ def init(
                 ui.show_info("Falling back to template mode...")
                 spec_dict = active_module.build_spec(description, full_context)
             else:
+                llm_wrote_spec = True
                 # Generate a focused, memorable name (overrides the spec's env_id)
                 if not name:
                     pkg_names = [
@@ -258,6 +261,11 @@ def init(
             else:
                 ui.show_info("No LLM available — using template mode.")
             spec_dict = active_module.build_spec(description, full_context)
+
+    # Package names written by the AI pass the same checks as the ones in fix
+    screened_notes: list[str] = []
+    if active_module.name == "python" and llm_wrote_spec:
+        spec_dict["packages"], screened_notes = screen_packages(spec_dict.get("packages", []), cwd)
 
     # Build the EnvSpec
     try:
@@ -336,6 +344,7 @@ def init(
 
     # Validate spec against system reality
     warnings = active_module.validate_spec(spec.model_dump())
+    warnings += [{"level": "caution", "message": note} for note in screened_notes]
 
     # Generate commands from module (needed for unified approval screen)
     commands = active_module.dispatch(spec.model_dump())
@@ -527,6 +536,7 @@ def fix(
     from shellock_core.core import adaptive, context, dispatcher, registry, ui
     from shellock_core.core.llm import LLMClient
     from shellock_core.core.module_loader import get_module
+    from shellock_core.modules.python.packages import screen_fix
     from shellock_core.core.schemas import (
         ActionType,
         Command,
@@ -605,6 +615,8 @@ def fix(
     # Layer 0: Learned fixes — cross-project knowledge base (fastest)
     learned_fix = adaptive.check_learned_fix(fingerprint)
     if learned_fix:
+        learned_fix = screen_fix(learned_fix, module_name, cwd)
+    if learned_fix and learned_fix["commands"]:
         diagnosis = DiagnosisResult(
             diagnosed=True,
             method=DiagnosisMethod.KNOWLEDGE_BASE,
@@ -651,7 +663,7 @@ def fix(
                 diagnosis = DiagnosisResult(
                     diagnosed=True,
                     method=DiagnosisMethod.LLM,
-                    fix=llm_result.get("fix"),
+                    fix=screen_fix(llm_result.get("fix") or {}, module_name, cwd),
                     error_fingerprint=fingerprint,
                 )
         else:

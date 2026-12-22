@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from shellock_core.module_base import ShellockModule
-from shellock_core.modules.python.packages import COMMON_LOCAL_NAMES, is_local
+from shellock_core.modules.python.packages import COMMON_LOCAL_NAMES, NODE_BUILTINS, is_local
 
 _NEEDED_TO_RUN = {
     "react": ["react-dom"],
@@ -28,12 +28,6 @@ _NEEDED_TO_RUN = {
                       "rxjs", "zone.js"],
 }
 _NPM_NAME = re.compile(r"^(@[a-z0-9~-][a-z0-9._~-]*/)?[a-z0-9~-][a-z0-9._~-]*$", re.IGNORECASE)
-_NODE_BUILTINS = set(
-    "assert async_hooks buffer child_process cluster console constants crypto dgram "
-    "dns domain events fs http http2 https inspector module net os path perf_hooks "
-    "process punycode querystring readline repl stream string_decoder sys timers "
-    "tls trace_events tty url util v8 vm wasi worker_threads zlib".split()
-)
 
 
 class NodeModule(ShellockModule):
@@ -359,7 +353,7 @@ class NodeModule(ShellockModule):
         if name.startswith("."):
             return None
         advice = {"action": "configure", "commands": []}
-        if name.startswith("node:") or name.split("/")[0] in _NODE_BUILTINS:
+        if name.startswith("node:") or name.split("/")[0] in NODE_BUILTINS:
             return {**advice, "reasoning": (
                 f"'{name}' is built into Node.js, so there is nothing to install. "
                 "Check your Node version with: node --version")}
