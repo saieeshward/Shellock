@@ -350,6 +350,13 @@ def init(
         active_module.blocked_patterns,
     )
 
+    # Nothing can be run (e.g. the requested Python is missing): say why and stop.
+    if not validated:
+        for w in warnings:
+            ui.show_warning(w.get("message", ""))
+        ui.show_error("Nothing was run.")
+        raise typer.Exit(1)
+
     # Single approval screen: spec + commands together (loop for edit/explain)
     if yes or dry_run:
         ui.show_plan_preview(spec, validated, warnings, replacing=replacing_summary)

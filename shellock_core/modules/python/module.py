@@ -12,7 +12,9 @@ from __future__ import annotations
 import difflib
 import importlib.metadata
 import json
+import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -52,8 +54,9 @@ class PythonModule(ShellockModule):
         "pyenv install",
         "pyenv local",
         "pyenv global",
+        "uv venv",
+        "PYENV_VERSION=",     # pyenv exec with a chosen version
         "brew install",       # for installing pyenv/tools on macOS
-        "curl -fsSL",         # for installer scripts (pyenv on Linux)
         "source",             # for venv activation hints
     ]
 
@@ -202,54 +205,32 @@ class PythonModule(ShellockModule):
                     "suggestion": "Will install into isolated venv",
                 })
 
-        # Check if the requested Python version binary exists on PATH
-        runtime = spec.get("runtime_version")
-        if runtime:
-            import os as _os
-            python_cmd = "python" if _os.name == "nt" else f"python{runtime}"
-            if not shutil.which(python_cmd):
-                # Also try just major.minor (e.g., python3.11)
-                major_minor = ".".join(runtime.split(".")[:2])
-                alt_cmd = f"python{major_minor}"
-                if python_cmd != alt_cmd and shutil.which(alt_cmd):
-                    pass  # alternative found, no warning needed
-                elif shutil.which("pyenv"):
-                    # pyenv is available — we can install the missing version
-                    warnings.append({
-                        "level": "caution",
-                        "message": (
-                            f"'{python_cmd}' not found. "
-                            f"Will install Python {runtime} via pyenv."
-                        ),
-                        "suggestion": f"pyenv install {runtime}",
-                    })
-                else:
-                    # No pyenv, no binary — offer to install pyenv + Python
-                    available_pythons = []
-                    for candidate in ["python3", "python3.9", "python3.10", "python3.11", "python3.12", "python3.13"]:
-                        if shutil.which(candidate):
-                            available_pythons.append(candidate)
-
-                    install_hint = _pyenv_install_hint()
-                    warnings.append({
-                        "level": "caution",
-                        "message": (
-                            f"'{python_cmd}' not found. "
-                            f"Will install pyenv, then Python {runtime}."
-                        ),
-                        "suggestion": install_hint,
-                    })
+        # Check if the requested Python version can be had
+        runtime = _clean_runtime(spec.get("runtime_version"))
+        if runtime and os.name != "nt" and not shutil.which(f"python{runtime}"):
+            if shutil.which("pyenv"):
+                warnings.append({
+                    "level": "caution",
+                    "message": f"'python{runtime}' not found. Will install Python {runtime} via pyenv.",
+                    "suggestion": f"pyenv install {runtime}",
+                })
+            elif shutil.which("uv"):
+                warnings.append({
+                    "level": "caution",
+                    "message": f"'python{runtime}' not found. uv will download Python {runtime}.",
+                })
+            else:
+                warnings.append({"level": "error", "message": missing_python_help(runtime)})
 
         return warnings
 
     # ── Command dispatch ────────────────────────────────────────
 
     def dispatch(self, spec: dict[str, Any]) -> list[dict[str, Any]]:
-        import os
         from pathlib import Path as _Path
 
         env_path = spec.get("env_path") or ".venv"
-        runtime = spec.get("runtime_version", "3")
+        runtime = _clean_runtime(spec.get("runtime_version"))
         packages = spec.get("packages", [])
 
         is_windows = os.name == "nt"
@@ -264,59 +245,26 @@ class PythonModule(ShellockModule):
         rollback_rm = f'rmdir /s /q {q_env_path}' if is_windows else f'rm -rf {q_env_path}'
 
         commands = []
+        venv_cmd = f"{python_cmd} -m venv {q_env_path}"
 
-        # Check if the requested Python is available; if not, install via pyenv
-        needs_pyenv_install = False
-        needs_pyenv_itself = False
-        use_pyenv_exec = False
-        if not is_windows and runtime and runtime != "3":
-            if not shutil.which(python_cmd):
-                # Try major.minor alternative
-                major_minor = ".".join(runtime.split(".")[:2])
-                alt_cmd = f"python{major_minor}"
-                if python_cmd != alt_cmd and shutil.which(alt_cmd):
-                    python_cmd = alt_cmd
-                elif shutil.which("pyenv"):
-                    needs_pyenv_install = True
-                    use_pyenv_exec = True
-                    # Use pyenv exec so pyenv resolves 3.7 -> 3.7.17 automatically
-                    python_cmd = f"PYENV_VERSION={runtime} pyenv exec python"
-                else:
-                    # pyenv not installed either — install it first
-                    needs_pyenv_itself = True
-                    needs_pyenv_install = True
-                    use_pyenv_exec = True
-                    python_cmd = f"PYENV_VERSION={runtime} pyenv exec python"
-
-        if needs_pyenv_itself:
-            install_cmd = _pyenv_install_command()
-            if install_cmd:
+        # The requested Python is missing: use pyenv or uv if the user has one.
+        # Otherwise propose nothing; validate_spec says how to get it.
+        if not is_windows and runtime and not shutil.which(python_cmd):
+            if shutil.which("pyenv"):
                 commands.append({
-                    "command": install_cmd,
-                    "impact": "caution",
-                    "description": "Install pyenv (Python version manager)",
-                })
-                # After install, try to find pyenv on PATH first (Homebrew puts it
-                # in /opt/homebrew/bin/). Fall back to ~/.pyenv/bin/pyenv only for
-                # git-clone installations where the binary genuinely isn't on PATH.
-                pyenv_bin = shutil.which("pyenv") or f"{os.environ.get('PYENV_ROOT', str(_Path.home() / '.pyenv'))}/bin/pyenv"
-                commands.append({
-                    "command": f"{pyenv_bin} install {runtime} --skip-existing",
+                    "command": f"pyenv install {runtime} --skip-existing",
                     "impact": "caution",
                     "description": f"Install Python {runtime} via pyenv",
                 })
-                needs_pyenv_install = False  # already handled above
-
-        if needs_pyenv_install:
-            commands.append({
-                "command": f"pyenv install {runtime} --skip-existing",
-                "impact": "caution",
-                "description": f"Install Python {runtime} via pyenv",
-            })
+                venv_cmd = f"PYENV_VERSION={runtime} pyenv exec python -m venv {q_env_path}"
+            elif shutil.which("uv"):
+                venv_cmd = f"uv venv --seed --python {runtime} {q_env_path}"
+            else:
+                return []
 
         # Create virtual environment
         commands.append({
-            "command": f"{python_cmd} -m venv {q_env_path}",
+            "command": venv_cmd,
             "impact": "safe",
             "description": f"Create virtual environment at {env_path}",
             "rollback_command": rollback_rm,
@@ -338,6 +286,7 @@ class PythonModule(ShellockModule):
                     pkg_names.append(pkg_str)
                 else:
                     pkg_names.append(str(p))
+            pkg_names = [shlex.quote(p) for p in pkg_names]
 
             commands.append({
                 "command": f"{q_pip_path} install {' '.join(pkg_names)}",
@@ -375,8 +324,7 @@ class PythonModule(ShellockModule):
 
         # Externally managed environment (PEP 668)
         if "externally-managed-environment" in stderr:
-            import os as _os
-            if _os.name == "nt":
+            if os.name == "nt":
                 activate = r".venv\Scripts\activate.bat"
                 python_cmd = "python"
             else:
@@ -540,29 +488,18 @@ class PythonModule(ShellockModule):
 # ── Module-level helpers (used by PythonModule methods) ────────
 
 
-def _pyenv_install_hint() -> str:
-    """Return a human-readable hint for installing pyenv on this platform."""
-    import platform as _platform
-    system = _platform.system().lower()
-    if system == "darwin":
-        if shutil.which("brew"):
-            return "brew install pyenv"
-        return "curl https://pyenv.run | bash"
-    elif system == "linux":
-        if shutil.which("apt"):
-            return "curl https://pyenv.run | bash  (after: apt install build-essential libssl-dev zlib1g-dev ...)"
-        if shutil.which("dnf") or shutil.which("yum"):
-            return "curl https://pyenv.run | bash  (after: dnf install gcc make zlib-devel ...)"
-        return "curl https://pyenv.run | bash"
-    return "See https://github.com/pyenv/pyenv#installation"
+def _clean_runtime(runtime: Any) -> str | None:
+    """Only a plain version number may reach a shell command."""
+    text = str(runtime or "").strip()
+    return text if re.fullmatch(r"\d+(\.\d+){0,2}", text) else None
 
 
-def _pyenv_install_command() -> str | None:
-    """Return the shell command to install pyenv on this platform, or None."""
-    import platform as _platform
-    system = _platform.system().lower()
-    if system == "darwin" and shutil.which("brew"):
-        return "brew install pyenv"
-    elif system in ("darwin", "linux"):
-        return 'curl -fsSL https://pyenv.run | bash'
-    return None
+def missing_python_help(runtime: str) -> str:
+    """Say what is missing and how to get it; the user does the installing."""
+    return (
+        f"Python {runtime} is not installed, and neither uv nor pyenv was found, "
+        "so nothing will be run. Get it in one of these ways, then run init again:\n"
+        "    uv:     https://docs.astral.sh/uv/getting-started/installation/\n"
+        "    pyenv:  https://github.com/pyenv/pyenv#installation\n"
+        f"    system: your package manager (Debian/Ubuntu: sudo apt install python{runtime} python{runtime}-venv)"
+    )

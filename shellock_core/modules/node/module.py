@@ -10,6 +10,7 @@ as the first line of defence.
 from __future__ import annotations
 
 import json
+import platform
 import re
 import shutil
 import subprocess
@@ -51,8 +52,6 @@ class NodeModule(ShellockModule):
         "node -e",
         "npx",
         "brew install",       # for installing node/nvm on macOS
-        "curl -fsSL",         # for nvm installer
-        "curl -o-",           # for nvm installer (alternate form)
     ]
 
     blocked_patterns = [
@@ -202,36 +201,27 @@ class NodeModule(ShellockModule):
         introspection = self.introspect(".")
 
         if not introspection.get("node_available"):
-            install_hint = _node_install_hint()
             warnings.append({
-                "level": "caution",
-                "message": f"Node.js is not installed. Will install it. ({install_hint})",
-                "suggestion": install_hint,
+                "level": "error",
+                "message": (
+                    "Node.js is not installed. Shellock does not install it. "
+                    f"Get it yourself ({_node_install_hint()}), then run init again."
+                ),
             })
         else:
             # Check if a specific Node version is requested
             runtime = spec.get("runtime_version")
-            if runtime:
-                current = introspection.get("node_version", "")
-                # current is like "v20.11.0" — extract major
-                current_major = current.lstrip("v").split(".")[0] if current else ""
-                if current_major and current_major != runtime:
-                    if introspection.get("nvm_available"):
-                        warnings.append({
-                            "level": "caution",
-                            "message": (
-                                f"Node {current} installed, but v{runtime} requested. "
-                                f"Will install Node {runtime} via nvm."
-                            ),
-                        })
-                    else:
-                        warnings.append({
-                            "level": "caution",
-                            "message": (
-                                f"Node {current} installed, but v{runtime} requested. "
-                                f"Will install nvm, then Node {runtime}."
-                            ),
-                        })
+            current = introspection.get("node_version") or ""
+            current_major = current.lstrip("v").split(".")[0]
+            if runtime and current_major and current_major != runtime:
+                warnings.append({
+                    "level": "caution",
+                    "message": (
+                        f"Node {current} installed, but v{runtime} requested. "
+                        f"Shellock will use {current}; switch yourself first "
+                        f"(for example: nvm install {runtime})."
+                    ),
+                })
 
         return warnings
 
@@ -364,17 +354,12 @@ class NodeModule(ShellockModule):
 
 
 def _node_install_hint() -> str:
-    """Return a human-readable hint for installing Node.js on this platform."""
-    import platform as _platform
-    system = _platform.system().lower()
-    if system == "darwin":
-        if shutil.which("brew"):
-            return "brew install node"
-        return "Install via nvm: curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.7/install.sh | bash && nvm install --lts"
-    elif system == "linux":
-        if shutil.which("apt"):
-            return "sudo apt install nodejs npm"
-        if shutil.which("dnf") or shutil.which("yum"):
-            return "sudo dnf install nodejs npm"
-        return "Install via nvm: curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.7/install.sh | bash && nvm install --lts"
+    """Say how the user can get Node.js on this platform; Shellock does not install it."""
+    system = platform.system().lower()
+    if system == "darwin" and shutil.which("brew"):
+        return "brew install node"
+    if system == "linux" and shutil.which("apt"):
+        return "sudo apt install nodejs npm"
+    if system == "linux" and (shutil.which("dnf") or shutil.which("yum")):
+        return "sudo dnf install nodejs npm"
     return "See https://nodejs.org/en/download/"

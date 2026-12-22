@@ -27,6 +27,9 @@ from shellock_core.core.schemas import Command, Impact
 
 logger = logging.getLogger(__name__)
 
+# Never run for any module: a script fetched from the network and piped to a shell.
+ALWAYS_BLOCKED = [r"\b(curl|wget)\b[^\n]*\|\s*(sudo\s+)?(ba|z|da)?sh\b"]
+
 
 @dataclass
 class CommandResult:
@@ -78,7 +81,7 @@ def validate_commands(
     for cmd in commands:
         # Check blocked patterns first (hard reject)
         blocked = False
-        for pattern in blocked_patterns:
+        for pattern in ALWAYS_BLOCKED + list(blocked_patterns):
             if re.search(pattern, cmd.command):
                 logger.warning("BLOCKED: '%s' matches blocked pattern '%s'", cmd.command, pattern)
                 validated.append(Command(
