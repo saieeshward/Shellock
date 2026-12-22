@@ -61,6 +61,42 @@ shellock init "node react app with typescript" --dry-run
 shellock rollback
 ```
 
+## What `init` installs
+
+`init` installs the packages your description names, plus what a named framework
+needs to run (for example `uvicorn` for FastAPI, `react-dom` for React). Other
+ideas are listed as "Optional, not installed". A description that names no
+package creates an empty environment. Names are recognised from a fixed list, so
+check the plan (`--dry-run`) and add anything it missed.
+
+If the Python version you ask for is missing, Shellock uses `pyenv` or `uv` when
+one is already installed. Otherwise it says how to get it and runs nothing. It
+does not install pyenv, uv or Node.js, and never pipes a downloaded script into
+a shell.
+
+## What `fix` does
+
+`fix` works in any folder. Outside a Shellock environment it explains the error
+and prints the command for you to run. Inside one, it can run the command after
+you approve it, using that environment's pip.
+
+For a missing Python module:
+
+- Well-known import names are translated (`cv2` to `opencv-python`, `yaml` to `pyyaml`).
+- Standard-library modules are not installed.
+- A name that matches a file or folder in your project, or a common one such as
+  `utils` or `config`, is treated as your own code and nothing is proposed.
+- Any other name is looked up on PyPI (only the package name is sent). If it is
+  absent, very new, thinly published, or PyPI cannot be reached, no command is
+  proposed. If it exists, you are told it is unverified and the default answer is no.
+
+The same checks apply to package names suggested by an AI model or replayed from
+an earlier fix. For Node, built-in modules, relative paths, aliases and your own
+files are not installed; other names are not checked against the npm registry.
+
+Commands that need administrator rights are shown, never run. Errors without a
+built-in explanation are reported as not diagnosed.
+
 ## Cleanup
 
 ```bash
@@ -100,8 +136,13 @@ After these steps, `shellock` will no longer be available as a command and all s
 shellock/                   # project root (git repo)
 ├── pyproject.toml          # packaging, CLI entry point, module entry points
 ├── tests/
-│   ├── test_core.py        # 16 tests — schemas, dispatcher, fingerprinting
-│   └── test_modules.py     # 21 tests — both modules + interface proof
+│   ├── test_core.py        # schemas, dispatcher, fingerprinting
+│   ├── test_modules.py     # both modules + interface proof
+│   ├── test_packages.py    # import names, own files, PyPI checks
+│   ├── test_init.py        # what init installs
+│   ├── test_fix.py         # fix and init from the command line
+│   ├── test_knowledge.py   # error explanations
+│   └── test_screen.py      # checks on AI and stored package names
 └── shellock_core/          # package source
     ├── cli.py              # CLI entry point (Typer)
     ├── module_base.py      # ShellockModule ABC — the interface all modules implement
@@ -117,6 +158,7 @@ shellock/                   # project root (git repo)
     └── modules/
         ├── python/         # Python ecosystem module
         │   ├── module.py
+        │   ├── packages.py # import name to package name, and safety checks
         │   └── knowledge/errors.json
         └── node/           # Node ecosystem module
             ├── module.py
