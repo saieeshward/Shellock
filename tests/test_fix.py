@@ -69,3 +69,11 @@ def test_inside_an_environment_uses_its_pip(monkeypatch, tmp_path):
     out = fix("ModuleNotFoundError: No module named 'cv2'", "y\n")
     assert out.exit_code == 0, out.output
     assert ran == [f"{env}/bin/pip install opencv-python"]
+
+
+def test_dry_run_asks_nothing(monkeypatch):
+    monkeypatch.setattr("shellock_core.core.onboarding.needs_onboarding", lambda: False)
+    out = CliRunner().invoke(app, ["init", "telegram bot", "--dry-run", "--template"])
+    assert out.exit_code == 0, out.output
+    assert "python-telegram-bot" in out.output
+    assert "Edit name?" not in out.output

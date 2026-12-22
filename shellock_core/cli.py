@@ -276,7 +276,7 @@ def init(
             # Sanitize LLM-generated env_id too
             spec_dict["env_id"] = _sanitize_env_id(spec_dict.get("env_id", "shellock-env"))
             # Let the user rename before showing the approval screen
-            if not yes:
+            if not yes and not dry_run:
                 ui.show_info(f"Environment name: {spec_dict['env_id']}")
                 try:
                     from rich.console import Console as _Con
