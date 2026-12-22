@@ -74,7 +74,7 @@ class TestPythonModule:
         stderr = "ModuleNotFoundError: No module named 'nonexistent_xyz_package'"
         result = self.module.diagnose(stderr, {})
         assert result is not None
-        assert "pip install" in result["commands"][0]
+        assert result["commands"] == []  # could not be checked, so not proposed
 
     def test_diagnose_externally_managed(self):
         stderr = "error: externally-managed-environment"

@@ -18,6 +18,15 @@ from pathlib import Path
 from typing import Any
 
 from shellock_core.module_base import ShellockModule
+from shellock_core.modules.python.packages import COMMON_LOCAL_NAMES, is_local
+
+_NPM_NAME = re.compile(r"^(@[a-z0-9~-][a-z0-9._~-]*/)?[a-z0-9~-][a-z0-9._~-]*$", re.IGNORECASE)
+_NODE_BUILTINS = set(
+    "assert async_hooks buffer child_process cluster console constants crypto dgram "
+    "dns domain events fs http http2 https inspector module net os path perf_hooks "
+    "process punycode querystring readline repl stream string_decoder sys timers "
+    "tls trace_events tty url util v8 vm wasi worker_threads zlib".split()
+)
 
 
 class NodeModule(ShellockModule):
@@ -272,16 +281,11 @@ class NodeModule(ShellockModule):
             }
 
         # Module not found
-        match = re.search(r"Cannot find module ['\"](\S+)['\"]", stderr)
+        match = re.search(r"Cannot find (?:module|package) ['\"]([^'\"]+)['\"]", stderr)
         if match:
-            module_name = match.group(1)
-            if not module_name.startswith("."):
-                return {
-                    "action": "install",
-                    "package": module_name,
-                    "commands": [f"npm install {module_name}"],
-                    "reasoning": f"Module '{module_name}' not found. Installing it.",
-                }
+            found = self._diagnose_missing_module(match.group(1), context)
+            if found:
+                return found
 
         # ENOENT — file not found (usually missing package.json)
         if "ENOENT" in stderr and "package.json" in stderr:
@@ -314,6 +318,35 @@ class NodeModule(ShellockModule):
         }
 
     # ── Private ─────────────────────────────────────────────────
+
+    def _diagnose_missing_module(self, name: str, context: dict[str, Any]) -> dict[str, Any] | None:
+        """Relative paths are left to the patterns; only real packages are proposed."""
+        if name.startswith("."):
+            return None
+        advice = {"action": "configure", "commands": []}
+        if name.startswith("node:") or name.split("/")[0] in _NODE_BUILTINS:
+            return {**advice, "reasoning": (
+                f"'{name}' is built into Node.js, so there is nothing to install. "
+                "Check your Node version with: node --version")}
+        parts = name.split("/")
+        package = "/".join(parts[:2]) if name.startswith("@") else parts[0]
+        own = (
+            name.startswith(("/", "@/", "~", "#"))
+            or re.match(r"[A-Za-z]:[\\/]", name)
+            or package.lower() in COMMON_LOCAL_NAMES
+            or is_local(package, context.get("project_path") or ".")
+        )
+        if own or not _NPM_NAME.match(package):
+            return {**advice, "reasoning": (
+                f"'{name}' looks like one of your own files or a path alias, so nothing "
+                "is installed. Check the path; a file of your own is imported with "
+                "'./' in front.")}
+        return {
+            "action": "install",
+            "package": package,
+            "commands": [f"npm install {package}"],
+            "reasoning": f"Module '{package}' is not installed in this project.",
+        }
 
     def _parse_packages_from_description(self, description: str) -> list[str]:
         known_packages = {

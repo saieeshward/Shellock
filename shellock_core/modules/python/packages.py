@@ -1,0 +1,287 @@
+"""Which PyPI package, if any, belongs to a missing import.
+
+An import name is often not the package name (``import cv2`` comes from
+``opencv-python``), and a missing module is often the user's own file.
+Guessing ``pip install <import name>`` installs a stranger's package, so
+nothing is proposed unless the name can be accounted for.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+# Reviewed: import name -> package name. Each package was looked up on PyPI.
+IMPORT_TO_PACKAGE = {
+    "cv2": "opencv-python",
+    "yaml": "pyyaml",
+    "PIL": "pillow",
+    "sklearn": "scikit-learn",
+    "skimage": "scikit-image",
+    "bs4": "beautifulsoup4",
+    "dotenv": "python-dotenv",
+    "dateutil": "python-dateutil",
+    "google.protobuf": "protobuf",
+    "google.auth": "google-auth",
+    "google.genai": "google-genai",
+    "google.generativeai": "google-generativeai",
+    "google.cloud.storage": "google-cloud-storage",
+    "google.cloud.bigquery": "google-cloud-bigquery",
+    "google_auth_oauthlib": "google-auth-oauthlib",
+    "googleapiclient": "google-api-python-client",
+    "serial": "pyserial",
+    "usb": "pyusb",
+    "Crypto": "pycryptodome",
+    "Cryptodome": "pycryptodomex",
+    "OpenSSL": "pyopenssl",
+    "nacl": "pynacl",
+    "jwt": "pyjwt",
+    "jose": "python-jose",
+    "telegram": "python-telegram-bot",
+    "telebot": "pyTelegramBotAPI",
+    "discord": "discord.py",
+    "github": "PyGithub",
+    "gitlab": "python-gitlab",
+    "git": "GitPython",
+    "magic": "python-magic",
+    "docx": "python-docx",
+    "pptx": "python-pptx",
+    "fitz": "PyMuPDF",
+    "pdfminer": "pdfminer.six",
+    "MySQLdb": "mysqlclient",
+    "mysql.connector": "mysql-connector-python",
+    "psycopg2": "psycopg2-binary",
+    "bson": "pymongo",
+    "gridfs": "pymongo",
+    "ldap": "python-ldap",
+    "zmq": "pyzmq",
+    "attr": "attrs",
+    "slugify": "python-slugify",
+    "multipart": "python-multipart",
+    "socketio": "python-socketio",
+    "engineio": "python-engineio",
+    "websocket": "websocket-client",
+    "rest_framework": "djangorestframework",
+    "corsheaders": "django-cors-headers",
+    "environ": "django-environ",
+    "decouple": "python-decouple",
+    "flask_cors": "flask-cors",
+    "flask_sqlalchemy": "flask-sqlalchemy",
+    "flask_login": "flask-login",
+    "flask_migrate": "flask-migrate",
+    "flask_wtf": "flask-wtf",
+    "pkg_resources": "setuptools",
+    "mpl_toolkits": "matplotlib",
+    "win32api": "pywin32",
+    "win32com": "pywin32",
+    "wx": "wxPython",
+    "gi": "PyGObject",
+    "cairo": "pycairo",
+    "OpenGL": "PyOpenGL",
+    "Xlib": "python-xlib",
+    "Bio": "biopython",
+    "speech_recognition": "SpeechRecognition",
+    "pyaudio": "PyAudio",
+    "pythonjsonlogger": "python-json-logger",
+    "kafka": "kafka-python",
+    "dns": "dnspython",
+    "paho": "paho-mqtt",
+    "faiss": "faiss-cpu",
+    "sentence_transformers": "sentence-transformers",
+    "umap": "umap-learn",
+    "whisper": "openai-whisper",
+}
+
+# Widely used packages whose import name is their package name: these are
+# proposed without asking PyPI, so they also work offline.
+WELL_KNOWN = {
+    "aiohttp", "alembic", "black", "boto3", "celery", "click", "django",
+    "fastapi", "flake8", "flask", "gradio", "gunicorn", "httpx", "ipython",
+    "isort", "jupyter", "lxml", "matplotlib", "mypy", "numpy", "openai",
+    "pandas", "playwright", "pydantic", "pylint", "pymongo", "pytest", "redis",
+    "requests", "rich", "ruff", "scipy", "scrapy", "seaborn", "selenium",
+    "setuptools", "sqlalchemy", "streamlit", "tensorflow", "torch",
+    "transformers", "typer", "uvicorn",
+}
+
+# Names people give their own files. Never installed on a guess.
+COMMON_LOCAL_NAMES = {
+    "app", "api", "base", "cli", "common", "conf", "config", "constants",
+    "core", "data", "database", "db", "exceptions", "forms", "handlers",
+    "helper", "helpers", "lib", "logger", "main", "model", "models", "routes",
+    "schemas", "server", "service", "services", "settings", "src", "test",
+    "tests", "tools", "types", "util", "utils", "views",
+}
+
+# Removed from the standard library in recent versions, so they are missing from
+# sys.stdlib_module_names there; still not packages to install by that name.
+REMOVED_STDLIB = {
+    "aifc", "asynchat", "asyncore", "audioop", "cgi", "cgitb", "chunk", "crypt",
+    "distutils", "imghdr", "imp", "mailcap", "msilib", "nis", "nntplib",
+    "ossaudiodev", "pipes", "smtpd", "sndhdr", "spunau", "sunau", "telnetlib",
+    "uu", "xdrlib",
+}
+
+# Shared top-level names: several unrelated packages live under them.
+NAMESPACES = {"google", "azure", "zope"}
+
+_VALID_NAME = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$")
+_SKIP_DIRS = {"node_modules", "site-packages", "__pycache__", "venv", "env"}
+_NEW_DAYS = 90
+
+
+def is_stdlib(name: str) -> bool:
+    top = name.split(".")[0]
+    return top in sys.stdlib_module_names or top in REMOVED_STDLIB
+
+
+def is_local(name: str, project_path: str, depth: int = 4) -> bool:
+    """Is there a file or folder of this name in the project?"""
+    def walk(folder: Path, left: int) -> bool:
+        try:
+            entries = list(folder.iterdir())
+        except OSError:
+            return False
+        for entry in entries:
+            if entry.name == name and entry.is_dir():
+                return True
+            if entry.stem == name and entry.suffix in {".py", ".pyx", ".js", ".ts"}:
+                return True
+            if (left and entry.is_dir() and not entry.is_symlink()
+                    and not entry.name.startswith(".") and entry.name not in _SKIP_DIRS):
+                if walk(entry, left - 1):
+                    return True
+        return False
+
+    root = Path(project_path)
+    if root.resolve() == Path.home().resolve():
+        depth = 0  # a home directory is not a project
+    return walk(root, depth)
+
+
+def fetch_pypi(name: str) -> dict[str, Any] | None:
+    """PyPI's record for *name*, None if there is none. OSError if unreachable.
+
+    Only the package name is sent.
+    """
+    request = urllib.request.Request(
+        f"https://pypi.org/pypi/{name}/json",
+        headers={"User-Agent": "shellock-package-check"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return None
+        raise
+
+
+def check_on_pypi(name: str) -> tuple[str, str]:
+    """Return (status, note); status is ok, absent, doubtful or unchecked."""
+    if not _VALID_NAME.match(name):
+        return "absent", f"'{name}' is not a valid package name."
+    try:
+        record = fetch_pypi(name)
+    except (OSError, ValueError):
+        return "unchecked", f"Could not reach PyPI, so '{name}' could not be checked."
+    if record is None:
+        return "absent", f"There is no package called '{name}' on PyPI."
+
+    info = record.get("info") or {}
+    releases = [files for files in (record.get("releases") or {}).values() if files]
+    uploads = [f["upload_time_iso_8601"] for files in releases for f in files]
+    if not uploads:
+        return "doubtful", f"'{name}' exists on PyPI but has no downloadable release."
+    first = datetime.fromisoformat(min(uploads).replace("Z", "+00:00"))
+    age = (datetime.now(timezone.utc) - first).days
+    if age < _NEW_DAYS:
+        return "doubtful", f"'{name}' first appeared on PyPI only {age} days ago."
+    if len(releases) < 3 and not (info.get("home_page") or info.get("project_urls")):
+        return "doubtful", f"'{name}' has no home page and only {len(releases)} release(s)."
+    return "ok", f"A package called '{name}' exists on PyPI."
+
+
+def _advice(reasoning: str, **extra: Any) -> dict[str, Any]:
+    """A diagnosis that proposes nothing to run."""
+    return {"action": "configure", "commands": [], "reasoning": reasoning, **extra}
+
+
+def _install(package: str, reasoning: str, **extra: Any) -> dict[str, Any]:
+    return {
+        "action": "install",
+        "package": package,
+        "commands": [f"pip install {package}"],
+        "reasoning": reasoning,
+        **extra,
+    }
+
+
+def resolve_import(module_name: str, project_path: str = ".") -> dict[str, Any]:
+    """Decide what, if anything, to install for a missing import."""
+    parts = module_name.split(".")
+    top = parts[0]
+
+    if top == "pip":
+        return _advice("This Python has no pip.", manual=["python3 -m ensurepip --upgrade"])
+    if top == "distutils":
+        return _install(
+            "setuptools",
+            "distutils was removed from Python in 3.12. setuptools provides a "
+            "replacement; upgrading the package that imports distutils also helps.",
+        )
+    if top == "tkinter" or top == "_tkinter":
+        return _advice(
+            "tkinter is part of Python, but some systems package it separately. "
+            "Nothing is installed with pip.",
+            manual=["sudo apt install python3-tk        # Debian/Ubuntu",
+                    "sudo dnf install python3-tkinter   # Fedora"],
+        )
+    if is_stdlib(top):
+        return _advice(
+            f"'{top}' belongs to Python's standard library, so there is nothing to "
+            "install. Check which Python version is running; it may have been added "
+            "or removed in that version."
+        )
+
+    for length in range(len(parts), 0, -1):
+        key = ".".join(parts[:length])
+        if key in IMPORT_TO_PACKAGE:
+            package = IMPORT_TO_PACKAGE[key]
+            return _install(package, f"'import {key}' is provided by the package '{package}'.")
+
+    if is_local(top, project_path) or top.lower() in COMMON_LOCAL_NAMES:
+        return _advice(
+            f"'{top}' looks like one of your own files, not a package, so nothing is "
+            "installed. Check that the file exists, and run from the project folder "
+            "(or use python -m) so Python can find it."
+        )
+    if top in NAMESPACES:
+        return _advice(
+            f"Several different packages provide '{top}.*', so the right one cannot "
+            f"be told from '{module_name}'. Check the library's documentation."
+        )
+    if top in WELL_KNOWN:
+        return _install(top, f"'{top}' is not installed.")
+
+    status, note = check_on_pypi(top)
+    if status == "ok":
+        return _install(
+            top,
+            f"{note} Shellock cannot tell whether it is the one your code means: "
+            "check it before saying yes.",
+            unverified=True,
+        )
+    if status == "doubtful":
+        return _advice(
+            f"{note} Shellock does not propose it. If you have checked that it is "
+            "what you need, install it yourself.",
+            manual=[f"pip install {top}"],
+        )
+    return _advice(f"{note} Nothing is proposed.")

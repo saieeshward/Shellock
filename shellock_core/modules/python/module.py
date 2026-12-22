@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from shellock_core.module_base import ShellockModule
+from shellock_core.modules.python import packages
 
 
 class PythonModule(ShellockModule):
@@ -312,11 +313,10 @@ class PythonModule(ShellockModule):
     def diagnose(self, stderr: str, context: dict[str, Any]) -> dict[str, Any] | None:
         """Diagnose using Python's introspection."""
 
-        # ModuleNotFoundError
-        match = re.search(r"ModuleNotFoundError: No module named ['\"](\w+)['\"]", stderr)
+        # A missing import, quoted or not ("No module named pip")
+        match = re.search(r"No module named ['\"]?([A-Za-z_]\w*(?:\.\w+)*)", stderr)
         if match:
-            module_name = match.group(1)
-            return self._diagnose_import_error(module_name)
+            return self._diagnose_import_error(match.group(1), context)
 
         # Version conflict
         if "VersionConflict" in stderr or "dependency resolver" in stderr:
@@ -385,41 +385,41 @@ class PythonModule(ShellockModule):
 
     # ── Private helpers ─────────────────────────────────────────
 
-    def _diagnose_import_error(self, module_name: str) -> dict[str, Any]:
-        """Use Python's own metadata to diagnose import failures."""
-        try:
-            version = importlib.metadata.version(module_name)
-            # Installed but not importable — wrong env?
-            return {
-                "action": "configure",
-                "commands": [],
-                "reasoning": (
-                    f"{module_name} {version} is installed but not importable. "
-                    "You may be in the wrong virtual environment."
-                ),
-            }
-        except importlib.metadata.PackageNotFoundError:
-            pass
+    def _diagnose_import_error(self, module_name: str, context: dict[str, Any]) -> dict[str, Any]:
+        """Say what to install for a missing import, if anything."""
+        top = module_name.split(".")[0]
+        installed = self._env_packages(context.get("env_path"))
 
-        # Not installed — suggest install
-        result: dict[str, Any] = {
-            "action": "install",
-            "package": module_name,
-            "commands": [f"pip install {module_name}"],
-            "reasoning": f"{module_name} is not installed.",
-        }
+        result = packages.resolve_import(module_name, context.get("project_path") or ".")
 
-        # Did they mean something similar?
-        all_packages = {
-            d.metadata["Name"].lower()
-            for d in importlib.metadata.distributions()
-            if d.metadata["Name"] is not None
-        }
-        close = difflib.get_close_matches(module_name.lower(), list(all_packages), n=3)
+        # Already in the environment under either name: installing will not help
+        for name in (result.get("package"), top):
+            if name and name.lower() in installed:
+                return {
+                    "action": "configure",
+                    "commands": [],
+                    "reasoning": (
+                        f"{name} {installed[name.lower()]} is already installed in this "
+                        "environment. Check that the environment is activated; if the "
+                        "missing name is a submodule, the versions do not match."
+                    ),
+                }
+
+        close = difflib.get_close_matches(top.lower(), list(installed), n=3, cutoff=0.8)
         if close:
             result["did_you_mean"] = close
-
         return result
+
+    def _env_packages(self, env_path: str | None) -> dict[str, str]:
+        """Packages in the project's Shellock environment (not Shellock's own)."""
+        if not env_path or not Path(env_path).is_dir():
+            return {}
+        folders = [str(p) for p in Path(env_path).glob("[Ll]ib*/**/site-packages")]
+        return {
+            d.metadata["Name"].lower(): d.version
+            for d in importlib.metadata.distributions(path=folders)
+            if d.metadata["Name"] is not None
+        }
 
     def _diagnose_version_conflict(self, stderr: str, context: dict[str, Any]) -> dict[str, Any] | None:
         """Extract conflicting packages from pip resolver errors."""
