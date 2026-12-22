@@ -434,13 +434,14 @@ def show_plan_preview(
 
 
 
-def show_diagnosis(result: DiagnosisResult) -> bool:
+def show_diagnosis(result: DiagnosisResult, can_run: bool = True) -> bool:
     """Display an error diagnosis and ask to apply the fix.
 
-    Returns True if the user wants to apply the fix.
+    Returns True if the user wants to apply the fix.  Nothing is asked
+    when there is nothing that could be run.
     """
     if _plain_mode():
-        return _plain_diagnosis(result)
+        return _plain_diagnosis(result, can_run)
 
     from rich.console import Console
     from rich.panel import Panel
@@ -463,17 +464,21 @@ def show_diagnosis(result: DiagnosisResult) -> bool:
             )
         )
 
-        fix = result.fix
-        if "commands" in fix:
-            for cmd in fix["commands"]:
-                console.print(f"  [cyan]→[/] {cmd}")
+        from rich.markup import escape
 
-        if "reasoning" in fix:
-            console.print(f"\n  [dim]{fix['reasoning']}[/]")
+        for title, lines in _diagnosis_sections(result.fix, can_run):
+            if title:
+                console.print(f"\n  [bold]{title}[/]")
+            for line in lines:
+                console.print(f"  {escape(line)}", highlight=False)
 
         console.print()
-        r = console.input("[yellow]Apply fix?[/] [dim]\\[yes/no][/] → ").strip().lower()
-        return r in ("yes", "y", "")
+        if not (can_run and result.fix.get("commands")):
+            return False
+        unverified = result.fix.get("unverified", False)
+        default = "no" if unverified else "yes"
+        r = console.input(f"[yellow]Apply fix?[/] [dim]\\[yes/no, default {default}][/] → ").strip().lower()
+        return r in ("yes", "y") or (r == "" and not unverified)
 
     else:
         console.print(
@@ -1009,14 +1014,37 @@ def _plain_approval(
             print(f"  Choose yes, no, edit, or explain.")
 
 
-def _plain_diagnosis(result: DiagnosisResult) -> bool:
+def _diagnosis_sections(fix: dict[str, Any], can_run: bool) -> list[tuple[str, list[str]]]:
+    """What a diagnosis says, as (heading, lines) pairs."""
+    sections: list[tuple[str, list[str]]] = []
+    text = fix.get("reasoning") or (fix.get("fix") if isinstance(fix.get("fix"), str) else "")
+    if text:
+        sections.append(("", [text]))
+    commands = fix.get("commands") or []
+    if commands:
+        title = "Proposed:" if can_run else "Command to run yourself:"
+        sections.append((title, [f"→ {c}" for c in commands]))
+    if fix.get("manual"):
+        sections.append(("Run yourself if needed (Shellock never runs these):",
+                         [f"  {c}" for c in fix["manual"]]))
+    if fix.get("docs"):
+        sections.append(("", [f"More: {fix['docs']}"]))
+    return sections
+
+
+def _plain_diagnosis(result: DiagnosisResult, can_run: bool = True) -> bool:
     if result.diagnosed and result.fix:
         print(f"\nDiagnosis ({result.method.value}):")
-        if "commands" in result.fix:
-            for cmd in result.fix["commands"]:
-                print(f"  → {cmd}")
-        r = input("Apply fix? [yes/no] → ").strip().lower()
-        return r in ("yes", "y", "")
+        for title, lines in _diagnosis_sections(result.fix, can_run):
+            if title:
+                print(f"\n{title}")
+            for line in lines:
+                print(f"  {line}")
+        if not (can_run and result.fix.get("commands")):
+            return False
+        unverified = result.fix.get("unverified", False)
+        r = input(f"\nApply fix? [yes/no, default {'no' if unverified else 'yes'}] → ").strip().lower()
+        return r in ("yes", "y") or (r == "" and not unverified)
     else:
         print("\nShellock couldn't diagnose this error.")
         for s in result.suggestions:

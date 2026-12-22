@@ -192,6 +192,9 @@ class ShellockModule(ABC):
                 result = {
                     "pattern": pattern["match"],
                     "fix": pattern.get("fix", ""),
+                    "reasoning": pattern.get("fix", ""),
+                    "commands": [],
+                    "manual": pattern.get("manual", []),
                     "docs": pattern.get("docs", ""),
                 }
                 # Extract dynamic values if the pattern has capture groups

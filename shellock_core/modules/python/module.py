@@ -332,7 +332,8 @@ class PythonModule(ShellockModule):
                 python_cmd = "python3"
             return {
                 "action": "configure",
-                "commands": [f"{python_cmd} -m venv .venv", activate],
+                "commands": [f"{python_cmd} -m venv .venv"],
+                "manual": [activate],
                 "reasoning": "System Python is externally managed (PEP 668). Use a virtual environment instead.",
             }
 

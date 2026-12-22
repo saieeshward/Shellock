@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 from pathlib import Path
 from typing import Optional
 
@@ -468,6 +469,50 @@ def init(
 
 # ── fix ─────────────────────────────────────────────────────────
 
+_NODE_ERROR = re.compile(
+    r"\bnpm\b|node_modules|\bNode(\.js)?\b|Cannot find (module|package)|\bERR_[A-Z_]+"
+    r"|EADDRINUSE|\bgyp\b|import statement outside a module|digital envelope|ERESOLVE"
+    r"|\.[mc]?[jt]sx?:\d+"
+)
+_PYTHON_ERROR = re.compile(
+    r"Traceback \(most recent|ImportError|\bpip\d?\b|externally-managed|Python\.h|pg_config"
+    r"|\.py\b|\bpython\d?\b|requirement|Visual C\+\+|\bwheels?\b"
+)
+
+
+def _module_for_error(error_text: str, cwd: str, default: str | None) -> str:
+    """Pick the module from the error itself, then from the project."""
+    if "No module named" in error_text:
+        return "python"
+    if _NODE_ERROR.search(error_text):
+        return "node"
+    if _PYTHON_ERROR.search(error_text):
+        return "python"
+    if default:
+        return default
+    from shellock_core.core.module_loader import detect_modules
+
+    detected = detect_modules(cwd)
+    return detected[0].name if detected else "python"
+
+
+def _env_commands(commands: list[str], spec: "EnvSpec | None", module_name: str) -> list[str] | None:
+    """The commands as Shellock may run them here, or None if it may not.
+
+    Python packages only ever go into the project's own environment.
+    """
+    if spec is None:
+        return None
+    if module_name != "python" or not any(c.startswith("pip ") for c in commands):
+        return commands
+    if spec.module != "python" or not spec.env_path:
+        return None
+    windows = os.name == "nt"
+    pip = Path(spec.env_path) / ("Scripts" if windows else "bin") / ("pip.exe" if windows else "pip")
+    if not pip.exists():
+        return None
+    return [f"{shlex.quote(str(pip))} {c[4:]}" if c.startswith("pip ") else c for c in commands]
+
 
 @app.command()
 def fix(
@@ -484,26 +529,17 @@ def fix(
         Command,
         DiagnosisMethod,
         DiagnosisResult,
+        Impact,
         LLMTier,
     )
 
-    _check_onboarding()
-
     cwd = os.getcwd()
-    config = registry.load_config()
 
-    # Get the active spec to know which module to use
+    # Diagnosing needs no environment; running a fix does
     spec = registry.load_spec(cwd)
-    if spec is None:
-        ui.show_error("No Shellock environment found in this directory.")
-        ui.show_info("Run 'shellock init' first.")
-        raise typer.Exit(1)
-
-    try:
-        active_module = get_module(spec.module)
-    except Exception:
-        ui.show_error(f"Module '{spec.module}' not available.")
-        raise typer.Exit(1)
+    if spec is not None:
+        _check_onboarding()
+    config = registry.load_config()
 
     # If no error text provided, check last action for stored stderr
     if error_text is None:
@@ -521,6 +557,13 @@ def fix(
             ui.show_error("No recent failure found. Provide the error text.")
             ui.show_info("Usage: shellock fix \"error message here\"")
             raise typer.Exit(1)
+
+    module_name = _module_for_error(error_text, cwd, spec.module if spec else None)
+    try:
+        active_module = get_module(module_name)
+    except Exception:
+        ui.show_error(f"Module '{module_name}' not available.")
+        raise typer.Exit(1)
 
     # Error fingerprinting
     fingerprint = registry.fingerprint_error(error_text)
@@ -547,6 +590,8 @@ def fix(
         "system": sys_context.model_dump(),
         "project": context.detect_project_context(cwd),
         "introspection": active_module.introspect(cwd),
+        "project_path": cwd,
+        "env_path": spec.env_path if spec and spec.module == module_name else None,
         "recent_actions": registry.get_recent_actions(cwd),
         "caused_by": caused_by,
         "occurrence_count": occurrence_count,
@@ -624,61 +669,68 @@ def fix(
         )
 
     # Show diagnosis and ask to apply
-    should_apply = ui.show_diagnosis(diagnosis)
+    proposed = (diagnosis.fix or {}).get("commands") or []
+    runnable = _env_commands(proposed, spec, module_name) if proposed else None
+    should_apply = ui.show_diagnosis(diagnosis, can_run=runnable is not None)
 
-    if should_apply and diagnosis.fix:
-        fix_commands = diagnosis.fix.get("commands", [])
-        if fix_commands:
-            # Snapshot before applying fix
-            if spec.env_path:
-                snap = registry.save_snapshot(spec.env_path, label="pre-fix")
-                if snap:
-                    ui.show_info(f"Snapshot saved: {snap.name}")
+    if should_apply:
+        fix_commands = runnable
+        # Snapshot before applying fix
+        if spec.env_path:
+            snap = registry.save_snapshot(spec.env_path, label="pre-fix")
+            if snap:
+                ui.show_info(f"Snapshot saved: {snap.name}")
 
-            command_objects = [Command(command=c, description="fix command") for c in fix_commands]
-            validated = dispatcher.validate_commands(
-                command_objects,
-                active_module.allowed_commands,
-                active_module.blocked_patterns,
-            )
+        command_objects = [Command(command=c, description="fix command") for c in fix_commands]
+        validated = dispatcher.validate_commands(
+            command_objects,
+            active_module.allowed_commands,
+            active_module.blocked_patterns,
+        )
 
-            result = dispatcher.execute_commands(validated, cwd=cwd)
+        if all(c.impact == Impact.BLOCKED for c in validated):
+            ui.show_error("Every proposed command was blocked by the safety rules. Nothing was run.")
+            raise typer.Exit(1)
 
-            # Derive rollback commands: pip install X → pip uninstall -y X
-            fix_rollback_cmds = []
-            for cmd_str in fix_commands:
-                m = re.match(r'^(.*?\bpip\d*(?:\.exe)?)\s+install\s+(.+)$', cmd_str.strip())
-                if m:
-                    pip_exe, pkgs = m.group(1), m.group(2)
-                    fix_rollback_cmds.append(f"{pip_exe} uninstall -y {pkgs}")
+        result = dispatcher.execute_commands(validated, cwd=cwd)
 
-            registry.record_action(
-                project_path=cwd,
-                action_type=ActionType.FIX,
-                commands_run=[r.command for r in result.results],
-                rollback_commands=fix_rollback_cmds,
-                result="success" if result.all_succeeded else "failed",
-                trigger_error=error_text[:200],
-                error_fingerprint=fingerprint,
-                fix_applied=diagnosis.fix,
-                caused_by=caused_by,
-                diagnosis_method=diagnosis.method,
-            )
+        # Derive rollback commands: pip install X → pip uninstall -y X
+        fix_rollback_cmds = []
+        for cmd_str in fix_commands:
+            m = re.match(r'^(.*?\bpip\d*(?:\.exe)?)\s+install\s+(.+)$', cmd_str.strip())
+            if m:
+                pip_exe, pkgs = m.group(1), m.group(2)
+                fix_rollback_cmds.append(f"{pip_exe} uninstall -y {pkgs}")
 
-            if result.all_succeeded:
-                # Save to global learned fixes knowledge base
-                registry.save_learned_fix(fingerprint, diagnosis.fix, error_text[:120])
-                ui.show_success("Fix applied successfully")
-            else:
-                ui.show_error("Fix failed. Check the output above.")
-                raise typer.Exit(1)
+        registry.record_action(
+            project_path=cwd,
+            action_type=ActionType.FIX,
+            commands_run=[r.command for r in result.results],
+            rollback_commands=fix_rollback_cmds,
+            result="success" if result.all_succeeded else "failed",
+            trigger_error=error_text[:200],
+            error_fingerprint=fingerprint,
+            fix_applied=diagnosis.fix,
+            caused_by=caused_by,
+            diagnosis_method=diagnosis.method,
+        )
+
+        if result.all_succeeded:
+            # Save to global learned fixes knowledge base
+            registry.save_learned_fix(fingerprint, diagnosis.fix, error_text[:120])
+            ui.show_success("Fix applied successfully")
         else:
-            ui.show_error("Fix was diagnosed but contained no commands to run.")
+            ui.show_error("Fix failed. Check the output above.")
             raise typer.Exit(1)
     elif not diagnosis.diagnosed:
         # show_diagnosis already displayed the "couldn't diagnose" panel
         raise typer.Exit(1)
-    else:
+    elif proposed and runnable is None:
+        ui.show_info(
+            "Nothing was run: there is no Shellock environment here to run it in. "
+            "Run it yourself inside your project's environment."
+        )
+    elif proposed:
         ui.show_info("Fix not applied.")
 
 
