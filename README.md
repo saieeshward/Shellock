@@ -154,7 +154,8 @@ shellock/                   # project root (git repo)
 │   ├── test_fix.py         # fix and init from the command line
 │   ├── test_knowledge.py   # error explanations
 │   ├── test_screen.py      # checks on AI and stored package names
-│   └── test_windows.py     # Windows command strings (platform set in the test)
+│   ├── test_windows.py     # Windows command strings (platform set in the test)
+│   └── test_markup.py      # brackets are shown as written
 └── shellock_core/          # package source
     ├── cli.py              # CLI entry point (Typer)
     ├── module_base.py      # ShellockModule ABC — the interface all modules implement
