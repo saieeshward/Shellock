@@ -658,3 +658,91 @@ def test_s5_the_users_own_linked_shellock_home_is_not_taken_apart(tmp_path, monk
     registry.record_action(".", ActionType.FIX)
     assert (home / ".shellock").is_symlink()
     assert registry.get_recent_actions(".")
+
+
+# ── S6: network paths on Windows ────────────────────────────────
+
+SERVER = "evil.example"
+
+
+def touched_on_simulated_windows(monkeypatch, act):
+    """What *act* asked the file system about SERVER with os.name "nt".
+
+    Simulated, not run on Windows, where asking is what sends the login hash.
+    """
+    import pathlib
+
+    touched = []
+
+    def spy(real):
+        def call(path, *args, **kwargs):
+            if SERVER in str(path):
+                touched.append(str(path))
+            return real(path, *args, **kwargs)
+        return call
+
+    with monkeypatch.context() as context:
+        # what Path() becomes under os.name "nt"
+        context.setattr(pathlib, "WindowsPath", pathlib.PosixPath)
+        context.setattr(os, "stat", spy(os.stat))
+        context.setattr(os, "lstat", spy(os.lstat))
+        context.setattr(os, "name", "nt")
+        out = act()
+    return touched, out
+
+
+UNC = [rf"\\{SERVER}\s\env", f"//{SERVER}/s/env", rf"\/{SERVER}\s\env",
+       rf"\\?\UNC\{SERVER}\s\env", rf"\??\UNC\{SERVER}\s\env"]
+
+
+@pytest.mark.parametrize("path", UNC)
+@pytest.mark.parametrize("command", ["fix", "info"])
+def test_s6_a_saved_network_path_is_not_looked_at(command, path, monkeypatch):
+    shipped_failure("ModuleNotFoundError: No module named 'cv2'", env_path=path)
+    recorded(monkeypatch)
+    touched, out = touched_on_simulated_windows(
+        monkeypatch, lambda: shellock(command, answer="\n"))
+    assert touched == [], out.output
+    assert isinstance(out.exception, (SystemExit, type(None))), out.exception
+
+
+@pytest.mark.parametrize("command", [
+    rf"rmdir /s /q \\{SERVER}\s\env",
+    rf'"\\{SERVER}\s\env\Scripts\pip.exe" uninstall -y flask',
+    f"rmdir /s /q //{SERVER}/s/env",
+])
+def test_s6_a_stored_network_path_is_not_looked_at(command, monkeypatch):
+    shipped_failure("x", env_path=rf"\\{SERVER}\s\env")
+    # one line that runs, so the partial rollback looks for spec.json's environment
+    registry.record_action(".", ActionType.INIT,
+                           rollback_commands=["touch owned", command])
+    ran = recorded(monkeypatch)
+    touched, out = touched_on_simulated_windows(
+        monkeypatch, lambda: shellock("rollback", answer="yes\n"))
+    assert touched == [] and ran == [], out.output
+    assert "will not be run" in out.output, out.exception
+
+
+def test_s6_a_partial_rollback_does_not_look_for_a_network_environment(monkeypatch):
+    registry.save_spec(".", EnvSpec(env_id="e", module="python",
+                                    env_path=rf"\\{SERVER}\s\env"))
+    env = environment("e")
+    registry.record_action(".", ActionType.INIT,
+                           rollback_commands=["touch owned", f"rmdir /s /q {env}"])
+    ran = recorded(monkeypatch)
+    touched, out = touched_on_simulated_windows(
+        monkeypatch, lambda: shellock("rollback", answer="yes\n"))
+    assert len(ran) == 1 and touched == [], out.output
+
+
+def test_s6_a_home_folder_on_a_share_still_works(monkeypatch, tmp_path):
+    """Simulated. Its own environments are under it, on the same server."""
+    from shellock_core.core import environments
+
+    with monkeypatch.context() as context:
+        context.setattr(Path, "home", classmethod(lambda cls: r"\\files\homes\jo"))
+        context.setattr(os, "name", "nt")
+        own = r"\\FILES\homes\jo\.shellock\envs\e"
+        other = [r"\\files\homes\joan\e", rf"\\{SERVER}\homes\jo\e"]
+        assert not environments._on_another_machine(own)
+        assert all(environments._on_another_machine(p) for p in other)

@@ -23,13 +23,31 @@ def env_entry(name: str) -> Path | None:
     return envs_dir() / name
 
 
+def _on_another_machine(path: str) -> bool:
+    """Would Windows contact another machine just to look at *path*?
+
+    Doing so sends the user's login hash to whoever a project's saved files name.
+    """
+    if os.name != "nt":
+        return False
+    wanted = path.replace("/", "\\").lower()
+    if not wanted.startswith(("\\\\", "\\??\\")):
+        return False
+    # A home folder on a share: what is under it is on the same server
+    home = str(Path.home()).replace("/", "\\").lower().rstrip("\\") + "\\"
+    return not (home.startswith("\\\\") and (wanted + "\\").startswith(home))
+
+
 def real_env(path: str | Path) -> str | None:
     """*path* made absolute, links and ".." followed.
 
     What is checked must be what runs. A relative word such as
     "PATH=.:/../x" reads as a folder to Python and as an assignment to a shell.
     None for a path that cannot be followed: a NUL in it, or a link to itself.
+    None too, on Windows, for a network path, which is not even looked at.
     """
+    if _on_another_machine(str(path)):
+        return None
     try:
         return str(Path(path).resolve())
     except (OSError, ValueError, RuntimeError):

@@ -1053,6 +1053,7 @@ def rollback(
 ) -> None:
     """Undo a previous action by executing its stored rollback commands."""
     from shellock_core.core import dispatcher, registry, ui
+    from shellock_core.core.environments import real_env
     from shellock_core.core.rollback import changes_another_projects_env, runs_npm, screen
     from shellock_core.core.schemas import ActionType, EnvSpec
 
@@ -1163,9 +1164,10 @@ def rollback(
 
     if not complete:  # spec.json was left alone: is its environment still there?
         kept = registry.load_spec(cwd)
-        if kept and kept.env_path and any(
+        there = real_env(kept.env_path) if kept and kept.env_path else None
+        if there and any(
                 r.success and r.command.startswith(("rm ", "rmdir "))
-                for r in rollback_result.results) and not os.path.isdir(kept.env_path):
+                for r in rollback_result.results) and not os.path.isdir(there):
             ui.show_warning(f"{kept.env_path} was removed, but spec.json still names it.")
 
     # Record this rollback in history
