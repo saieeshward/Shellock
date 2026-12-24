@@ -192,7 +192,7 @@ def test_a_patch_version_is_met_by_the_installed_minor_version(runtime, monkeypa
     warnings = python.validate_spec(spec)
     assert not [w for w in warnings if w["level"] == "error"], warnings
     [venv] = python.dispatch(spec)
-    assert venv["command"] == "python3.11 -m venv /tmp/e"
+    assert venv["command"] == "python3.11 -I -m venv /tmp/e"
     assert ("using python3.11" in str(warnings)) is (runtime == "3.11.4")
 
 

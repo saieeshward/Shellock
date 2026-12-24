@@ -30,7 +30,7 @@ from shellock_core.modules.python import packages
 _PATH_WORD = r"""(?:'[^']*'|"'"|"[^"$`\\]*"|[\w./~:@+,=-])+"""
 # The whole command must be this: an environment prefix can precede anything
 _PYENV_VENV = re.compile(
-    r"PYENV_VERSION=\d+(\.\d+){0,2} pyenv exec python -m venv " + _PATH_WORD
+    r"PYENV_VERSION=\d+(\.\d+){0,2} pyenv exec python (-I )?-m venv " + _PATH_WORD
 )
 
 
@@ -57,10 +57,13 @@ class PythonModule(ShellockModule):
         "pip freeze",
         "python -m venv",
         "python3 -m venv",
+        "python -I -m venv",  # -I: nothing is imported from the project folder
+        "python3 -I -m venv",
         "python3.",           # matches python3.11, python3.12, etc.
         "pip.exe install",
         "pip.exe uninstall",
         "python.exe -m pip install",  # Windows: pip cannot replace itself
+        "python.exe -I -m pip install",
         "pyenv install",
         "pyenv local",
         "pyenv global",
@@ -282,7 +285,7 @@ class PythonModule(ShellockModule):
         rollback_rm = f'rmdir /s /q {q_env_path}' if is_windows else f'rm -rf {q_env_path}'
 
         commands = []
-        venv_cmd = f"{python_cmd} -m venv {q_env_path}"
+        venv_cmd = f"{python_cmd} -I -m venv {q_env_path}"
 
         # The requested Python is missing: use pyenv or uv if the user has one.
         # Otherwise propose nothing; validate_spec says how to get it.
@@ -293,7 +296,7 @@ class PythonModule(ShellockModule):
                     "impact": "caution",
                     "description": f"Install Python {runtime} via pyenv",
                 })
-                venv_cmd = f"PYENV_VERSION={runtime} pyenv exec python -m venv {q_env_path}"
+                venv_cmd = f"PYENV_VERSION={runtime} pyenv exec python -I -m venv {q_env_path}"
             elif shutil.which("uv"):
                 venv_cmd = f"uv venv --seed --python {runtime} {q_env_path}"
             else:
@@ -389,7 +392,7 @@ class PythonModule(ShellockModule):
                 python_cmd = "python3"
             return {
                 "action": "configure",
-                "commands": [f"{python_cmd} -m venv .venv"],
+                "commands": [f"{python_cmd} -I -m venv .venv"],
                 "manual": [activate],
                 "reasoning": "System Python is externally managed (PEP 668). Use a virtual environment instead.",
             }
@@ -500,7 +503,7 @@ class PythonModule(ShellockModule):
         reason += f" (Shellock runs on {here}; your project's Python may differ.)"
         manual = ["python --version"]
         if packages.is_pip_name(name):  # the line is there to be copied and run
-            manual.append(f"python -m pip index versions {name}")
+            manual.append(f"python -I -m pip index versions {name}")
         return {
             "action": "configure",
             "commands": [],

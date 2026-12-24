@@ -31,7 +31,7 @@
   },
   {
     "match": "externally-managed-environment",
-    "fix": "System Python is externally managed (PEP 668). Create a virtual environment: python3 -m venv .venv && source .venv/bin/activate",
+    "fix": "System Python is externally managed (PEP 668). Create a virtual environment: python3 -I -m venv .venv && source .venv/bin/activate",
     "docs": "https://peps.python.org/pep-0668/"
   },
   {
@@ -46,11 +46,11 @@
   },
   {
     "match": "Permission denied",
-    "fix": "Permission error. Do NOT use sudo with pip. Create a virtual environment instead: python3 -m venv .venv && source .venv/bin/activate"
+    "fix": "Permission error. Do NOT use sudo with pip. Create a virtual environment instead: python3 -I -m venv .venv && source .venv/bin/activate"
   },
   {
     "match": "Cannot uninstall .* It is a distutils installed project",
-    "fix": "This package was installed by the system package manager. Create a fresh virtual environment to avoid conflicts: python3 -m venv .venv --clear",
+    "fix": "This package was installed by the system package manager. Create a fresh virtual environment to avoid conflicts: python3 -I -m venv .venv --clear",
     "docs": "https://pip.pypa.io/en/stable/topics/dependency-resolution/"
   },
   {

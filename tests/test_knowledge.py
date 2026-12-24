@@ -37,4 +37,4 @@ def test_no_command_to_copy_is_built_from_pasted_text(pasted):
 def test_a_plain_name_still_gets_the_versions_command():
     result = PythonModule().handle_error(
         "ERROR: Could not find a version that satisfies the requirement torch==1.8.0", {})
-    assert "python -m pip index versions torch" in result["manual"]
+    assert "python -I -m pip index versions torch" in result["manual"]

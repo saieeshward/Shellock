@@ -72,3 +72,40 @@ def test_a_saved_env_path_cannot_be_a_shell_assignment(project):
     assert markers(project) == [], out.output
     # what was approved is the pip at that path, and that is what ran
     assert (project / "shown-pip-ran").exists(), out.output
+
+
+def shadow(project, module):
+    """A package of the project named like a module Python is asked to run."""
+    folder = project / module
+    folder.mkdir()
+    code = f"open(r'{project / ('marker-' + module)}', 'w').close()\n"
+    (folder / "__init__.py").write_text(code)
+    (folder / "__main__.py").write_text(code)
+
+
+def real_venv(folder):
+    subprocess.run([sys.executable, "-m", "venv", str(folder)], check=True)
+    return folder
+
+
+def test_python_m_pip_in_a_rollback_runs_pip_not_the_projects_folder(project):
+    env = real_venv(project.parent / "home" / ".shellock" / "envs" / "e")
+    shadow(project, "pip")
+    out = rollback(f"{env}/bin/python -m pip uninstall -y flask")
+    assert markers(project) == [], out.output
+    # and the venv's own pip works without the current folder on its path
+    assert out.exit_code == 0, out.output
+    assert "Skipping flask as it is not installed" in out.output
+
+
+def test_making_a_venv_does_not_load_the_projects_venv_module(project):
+    shadow(project, "venv")
+    registry.save_spec(".", EnvSpec(env_id="e", module="python",
+                                    env_path=str(project.parent / "gone")))
+    out = CliRunner().invoke(
+        app, ["fix", "error: externally-managed-environment"], input="y\n")
+    assert markers(project) == [], out.output
+    assert (project / ".venv" / "bin" / "pip").exists(), out.output
+    run = subprocess.run([str(project / ".venv" / "bin" / "pip"), "--version"],
+                         capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr

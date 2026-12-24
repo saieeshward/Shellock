@@ -259,7 +259,7 @@ def test_init_takes_no_commands_paths_or_variables_from_the_ai(monkeypatch):
     assert out.exit_code == 0, out.output
     commands = planned_commands(out.output)
     assert len(commands) == 2, commands
-    assert commands[0].startswith("python3 -m venv ") and ".shellock/envs/e" in commands[0]
+    assert commands[0].startswith("python3 -I -m venv ") and ".shellock/envs/e" in commands[0]
     assert commands[1].endswith("/bin/pip install flask")
     assert "touch" not in out.output and "zorgle" not in out.output
     assert "e.example" not in out.output

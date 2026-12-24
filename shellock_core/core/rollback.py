@@ -34,8 +34,11 @@ def _pip_call(words: list[str]) -> tuple[list[str], list[str]] | None:
         return None
     program = Path(words[0])
     rest, module = words[1:], []
+    if rest[:1] == ["-I"]:
+        rest = rest[1:]
     if program.name in ("python", "python.exe") and rest[:2] == ["-m", "pip"]:
-        rest, module = rest[2:], ["-m", "pip"]
+        # -I: Python must not import "pip" from the project folder
+        rest, module = rest[2:], ["-I", "-m", "pip"]
     elif program.name not in ("pip", "pip.exe"):
         return None
     # The folder is resolved, not the file: a venv's python is a link out of it
@@ -76,7 +79,7 @@ def undo_installs(commands: list[str], installed: set[str]) -> tuple[list[str], 
         at = words.index("install")
         program, arguments = words[:at], words[at + 1:]
         if not program or not (Path(program[0]).name in ("pip", "pip.exe")
-                               or program[1:] == ["-m", "pip"]):
+                               or program[-2:] == ["-m", "pip"]):
             continue
         if _UPGRADE & set(arguments):
             notes.append(f"'{command}' cannot be undone: an upgrade replaces versions "

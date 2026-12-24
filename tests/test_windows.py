@@ -58,7 +58,7 @@ def test_python_init_commands(monkeypatch):
         context.setattr(python_module, "Path", PureWindowsPath)
         on_windows(context)
         venv, install = PythonModule().dispatch(spec)
-    assert venv["command"] == f'python -m venv "{HOME}"'
+    assert venv["command"] == f'python -I -m venv "{HOME}"'
     assert venv["rollback_command"] == f'rmdir /s /q "{HOME}"'
     pip = f'"{HOME}\\Scripts\\pip"'
     assert install["command"] == f'{pip} install uvicorn[standard] "flask>=2.0"'
@@ -151,7 +151,7 @@ def test_pip_changes_itself_through_python_on_windows(command, through_python, m
         on_windows(context)
         [run] = cli._env_commands([command], spec, "python")
     scripts = f"{tmp_path}/Scripts"
-    program = f"{scripts}/python.exe -m pip" if through_python else f"{scripts}/pip.exe"
+    program = f"{scripts}/python.exe -I -m pip" if through_python else f"{scripts}/pip.exe"
     assert run == f"{program} {command[4:]}"
     python = PythonModule()
     [checked] = dispatcher.validate_commands(

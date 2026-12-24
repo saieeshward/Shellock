@@ -151,7 +151,7 @@ def test_enter_means_yes_in_a_venv_shellock_made_for_the_project(home, monkeypat
     saved_spec(envs(home) / "gone")
     ran = runs(monkeypatch, create=True)
     shellock("fix", "error: externally-managed-environment", answer="y\n")
-    assert ran == ["python3 -m venv .venv"]
+    assert ran == ["python3 -I -m venv .venv"]
     saved_spec(".venv")
     out = shellock("fix", IMPORT_ERROR, answer="\n")
     assert ran[-1] == f"{Path.cwd()}/.venv/bin/pip install opencv-python", out.output
@@ -164,7 +164,7 @@ def test_a_venv_that_was_already_there_is_not_recorded(home, monkeypatch):
     shellock("fix", "error: externally-managed-environment", answer="y\n")
     saved_spec(".venv")
     shellock("fix", IMPORT_ERROR, answer="\n")
-    assert ran == ["python3 -m venv .venv"]
+    assert ran == ["python3 -I -m venv .venv"]
 
 
 def test_info_does_not_run_a_pip_the_project_brought(monkeypatch):

@@ -570,7 +570,7 @@ def _module_for_error(error_text: str, cwd: str, default: str | None) -> str:
 
 # pip however it is spelt, at the start of a command
 _PIP_PROGRAM = re.compile(
-    r"""^["']?(?:[^\s"']*[\\/])?(?:pip[\d.]*(?:\.exe)?|python[\d.]*(?:\.exe)?["']?\s+-m\s+pip)(?=["'\s]|$)"""
+    r"""^["']?(?:[^\s"']*[\\/])?(?:pip[\d.]*(?:\.exe)?|python[\d.]*(?:\.exe)?["']?(?:\s+-I)?\s+-m\s+pip)(?=["'\s]|$)"""
 )
 
 
@@ -606,7 +606,7 @@ def _env_commands(commands: list[str], spec: "EnvSpec | None", module_name: str)
             return command
         # On Windows pip.exe refuses to replace itself
         if os.name == "nt" and _CHANGES_PIP.search(command):
-            return f"{quote(str(pip.with_name('python.exe')))} -m pip {command[4:]}"
+            return f"{quote(str(pip.with_name('python.exe')))} -I -m pip {command[4:]}"
         return f"{quote(str(pip))} {command[4:]}"
 
     return [in_environment(c) for c in commands]
