@@ -12,6 +12,7 @@ The resolution order for errors is:
 
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any
@@ -39,9 +40,10 @@ class ShellockModule(ABC):
     e.g. ['requirements.txt', 'pyproject.toml', 'Pipfile']
     """
 
-    allowed_commands: list[str]
+    allowed_commands: list[str | re.Pattern[str]]
     """Allowlist of command prefixes this module can execute.
     e.g. ['pip install', 'python -m venv', 'pyenv install']
+    A compiled pattern may stand in for a prefix; it must match the whole command.
     Anything not in this list is rejected before the user sees it.
     """
 

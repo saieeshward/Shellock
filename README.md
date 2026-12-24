@@ -91,7 +91,9 @@ For a missing Python module:
   proposed. If it exists, you are told it is unverified and the default answer is no.
 
 The same checks apply to package names suggested by an AI model or replayed from
-an earlier fix. For Node, built-in modules, relative paths, aliases and your own
+an earlier fix. A command from either source is kept only if it installs or
+removes packages (`pip`, `npm`, `yarn`, `pnpm`), is `npm init -y`, or makes
+`./.venv`; anything else is left out and said so. For Node, built-in modules, relative paths, aliases and your own
 files are not installed; other names are not checked against the npm registry.
 
 Commands that need administrator rights are shown, never run. Errors without a

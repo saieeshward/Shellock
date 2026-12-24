@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from shellock_core.module_base import ShellockModule
-from shellock_core.modules.python.packages import COMMON_LOCAL_NAMES, NODE_BUILTINS, is_local
+from shellock_core.modules.python.packages import _NPM_NAME, COMMON_LOCAL_NAMES, NODE_BUILTINS, is_local
 
 _NEEDED_TO_RUN = {
     "react": ["react-dom"],
@@ -27,7 +27,6 @@ _NEEDED_TO_RUN = {
     "@angular/core": ["@angular/common", "@angular/compiler", "@angular/platform-browser",
                       "rxjs", "zone.js"],
 }
-_NPM_NAME = re.compile(r"^(@[a-z0-9~-][a-z0-9._~-]*/)?[a-z0-9~-][a-z0-9._~-]*$", re.IGNORECASE)
 
 
 class NodeModule(ShellockModule):

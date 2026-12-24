@@ -1,6 +1,11 @@
 """Package names from the AI or from stored fixes pass the same checks."""
 
+import pytest
+
+from shellock_core.core import dispatcher
+from shellock_core.core.schemas import Command, Impact
 from shellock_core.modules.python import packages
+from shellock_core.modules.python.module import PythonModule
 
 
 def screen(commands, tmp_path):
@@ -37,3 +42,60 @@ def test_spec_packages_are_screened(tmp_path):
         [{"name": "sklearn"}, {"name": "sys"}, {"name": "zorgle"}, {"name": "pandas"}], str(tmp_path))
     assert [p["name"] for p in kept] == ["scikit-learn", "pandas"]
     assert len(notes) == 2
+
+
+@pytest.mark.parametrize("module,command", [
+    ("python", "PYENV_VERSION=3 find /srv/project -delete"),
+    ("python", "find . -delete"),
+    ("python", "python3 -c 'print(1)'"),
+    ("python", "python3 -m venv /srv/elsewhere"),
+    ("python", "brew install something"),
+    ("python", "source ./activate"),
+    ("python", "pip config set global.index-url x"),
+    ("python", "pip install"),
+    ("python", "python3.11 -m pip install zorgle"),  # offline: unchecked
+    ("node", "npx some-unknown-package"),
+    ("node", "node -e \"require('child_process').execSync('id')\""),
+    ("node", "npm exec x"),
+    ("node", "npm run build"),
+    ("node", "yarn dlx x"),
+    ("node", "pnpm dlx x"),
+])
+def test_only_known_command_shapes_are_kept(module, command, tmp_path):
+    fix = packages.screen_fix({"commands": [command]}, module, str(tmp_path))
+    assert fix["commands"] == []
+    assert "Left out" in fix["reasoning"]
+
+
+@pytest.mark.parametrize("module,command,kept", [
+    ("python", "pip install flask", "pip install flask"),
+    ("python", "pip install --upgrade numpy", "pip install --upgrade numpy"),
+    ("python", "pip uninstall -y flask", "pip uninstall -y flask"),
+    ("python", "python3.11 -m pip install flask", "pip install flask"),
+    ("python", "python3 -m venv .venv", "python3 -m venv .venv"),
+    ("node", "npm init -y", "npm init -y"),
+    ("node", "npm install --legacy-peer-deps", "npm install --legacy-peer-deps"),
+    ("node", "npm uninstall express", "npm uninstall express"),
+    ("node", "yarn add express", "yarn add express"),
+    ("node", "pnpm add express", "pnpm add express"),
+])
+def test_known_command_shapes_are_kept(module, command, kept, tmp_path):
+    fix = packages.screen_fix({"commands": [command]}, module, str(tmp_path))
+    assert fix["commands"] == [kept]
+
+
+def test_pyenv_prefix_allows_only_making_a_venv(monkeypatch):
+    python = PythonModule()
+
+    def impact(command):
+        return dispatcher.validate_commands(
+            [Command(command=command)], python.allowed_commands, python.blocked_patterns
+        )[0].impact
+
+    assert impact("PYENV_VERSION=3 find /srv/project -delete") == Impact.BLOCKED
+    assert impact("PYENV_VERSION=3 pyenv exec python -m venv e; find . -delete") == Impact.BLOCKED
+
+    monkeypatch.setattr("shutil.which", lambda n: "/usr/bin/pyenv" if n == "pyenv" else None)
+    for env_path in ("/srv/envs/e", "/srv/my envs/e"):
+        commands = python.dispatch({"runtime_version": "3.11", "env_path": env_path})
+        assert [impact(c["command"]) != Impact.BLOCKED for c in commands] == [True, True]

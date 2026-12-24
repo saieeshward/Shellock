@@ -68,7 +68,7 @@ class DispatchResult:
 
 def validate_commands(
     commands: list[Command],
-    allowed_commands: list[str],
+    allowed_commands: list[str | re.Pattern[str]],
     blocked_patterns: list[str],
 ) -> list[Command]:
     """Check commands against module allowlist and blocked patterns.
@@ -101,6 +101,12 @@ def validate_commands(
         allowed = False
         cmd_str = cmd.command.strip()
         for prefix in allowed_commands:
+            # A pattern has to match the whole command, not just its start
+            if isinstance(prefix, re.Pattern):
+                if prefix.fullmatch(cmd_str):
+                    allowed = True
+                    break
+                continue
             if cmd_str.startswith(prefix):
                 allowed = True
                 break

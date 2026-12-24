@@ -26,6 +26,14 @@ from shellock_core.module_base import ShellockModule
 from shellock_core.modules.python import packages
 
 
+# One shell word, as a path is written in a command built here
+_PATH_WORD = r"""(?:'[^']*'|"'"|"[^"$`\\]*"|[\w./~:@+,=-])+"""
+# The whole command must be this: an environment prefix can precede anything
+_PYENV_VENV = re.compile(
+    r"PYENV_VERSION=\d+(\.\d+){0,2} pyenv exec python -m venv " + _PATH_WORD
+)
+
+
 class PythonModule(ShellockModule):
 
     name = "python"
@@ -56,7 +64,7 @@ class PythonModule(ShellockModule):
         "pyenv local",
         "pyenv global",
         "uv venv",
-        "PYENV_VERSION=",     # pyenv exec with a chosen version
+        _PYENV_VENV,          # pyenv exec with a chosen version
         "brew install",       # for installing pyenv/tools on macOS
         "source",             # for venv activation hints
     ]
