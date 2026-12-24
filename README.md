@@ -111,6 +111,11 @@ downloaded project can bring with it. Unless that environment is in
 no, and `shellock info` does not list its packages. `destroy` accepts only the
 name of one environment.
 
+`rollback` reads its commands from `.shellock/history.json`, so it runs only the
+kinds Shellock stores: removing an environment, `pip uninstall` with such an
+environment's pip, and `npm uninstall`. Anything else is shown and not run, and
+the list is printed even with `--yes`.
+
 Commands that need administrator rights are shown, never run. Errors without a
 built-in explanation are reported as not diagnosed.
 

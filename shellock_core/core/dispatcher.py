@@ -221,10 +221,10 @@ def execute_rollback_commands(
     commands: list[str],
     cwd: str,
 ) -> DispatchResult:
-    """Execute rollback commands directly, bypassing allowlist/blocked-pattern checks.
+    """Execute rollback commands.
 
-    Rollback commands are emitted by trusted module code (not user input or
-    LLM output), so they do not go through validate_commands().  They are run
+    The caller passes only what core.rollback.screen() kept: the stored
+    commands come from a file in the project.  They are run
     sequentially with best-effort semantics — all commands are attempted even
     if one fails, to maximise the chance of a clean undo.
     """

@@ -992,6 +992,7 @@ def rollback(
 ) -> None:
     """Undo a previous action by executing its stored rollback commands."""
     from shellock_core.core import dispatcher, registry, ui
+    from shellock_core.core.rollback import screen
     from shellock_core.core.schemas import ActionType, EnvSpec
 
     _check_onboarding()
@@ -1028,21 +1029,22 @@ def rollback(
         ui.show_info("You can manually undo by running the appropriate commands.")
         raise typer.Exit(1)
 
-    ui.show_info(f"Target action: {target.id} ({target.type.value}) @ {str(target.timestamp)[:16]}")
+    # The history file sits in the project: only known shapes of command run
+    commands, refused = screen(target.rollback_commands)
 
-    # Confirmation gate (skipped with --yes)
-    if not yes:
-        confirmed = ui.show_rollback_plan(target.id, target.type.value, target.rollback_commands)
-        if not confirmed:
-            ui.show_info("Rollback cancelled.")
-            raise typer.Exit(0)
+    # Confirmation gate (--yes skips the question, not the list)
+    confirmed = ui.show_rollback_plan(
+        target.id, target.type.value, commands, refused, ask=not yes)
+    if not commands:
+        ui.show_error("Nothing was run.")
+        raise typer.Exit(1)
+    if not yes and not confirmed:
+        ui.show_info("Rollback cancelled.")
+        raise typer.Exit(0)
 
-    # Execute rollback commands (bypasses allowlist/blocked-pattern checks)
     ui.show_info("Executing rollback commands...")
-    rollback_result = dispatcher.execute_rollback_commands(
-        target.rollback_commands,
-        cwd=cwd,
-    )
+    rollback_result = dispatcher.execute_rollback_commands(commands, cwd=cwd)
+    complete = rollback_result.all_succeeded and not refused
 
     # Restore the previous spec: walk backwards to find the entry just before target
     previous_spec: "EnvSpec | None" = None
@@ -1057,7 +1059,7 @@ def rollback(
         if action.id == target.id:
             found_target = True
 
-    if rollback_result.all_succeeded:
+    if complete:
         if previous_spec is not None:
             registry.save_spec(cwd, previous_spec)
             ui.show_info(f"Restored spec to state before '{target.id}'.")
@@ -1086,7 +1088,7 @@ def rollback(
             registry.save_profile(profile)
 
     # Record this rollback in history
-    outcome = "success" if rollback_result.all_succeeded else "partial"
+    outcome = "success" if complete else "partial"
     registry.record_action(
         project_path=cwd,
         action_type=ActionType.ROLLBACK,
@@ -1095,8 +1097,14 @@ def rollback(
         trigger_error=f"Rollback of {target.id}",
     )
 
-    if rollback_result.all_succeeded:
+    if complete:
         ui.show_success(f"Rollback of '{target.id}' completed successfully.")
+    elif rollback_result.all_succeeded:
+        ui.show_warning(
+            f"Rollback is incomplete: {len(refused)} stored command(s) were not run, "
+            "and spec.json was not changed."
+        )
+        raise typer.Exit(1)
     else:
         ui.show_warning(
             "Rollback completed with errors. Some commands failed — check output above."

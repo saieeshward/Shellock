@@ -870,36 +870,60 @@ def show_warning(message: str) -> None:
     Console().print(f"  [yellow]⚠[/] {message}")
 
 
-def show_rollback_plan(action_id: str, action_type: str, commands: list[str]) -> bool:
-    """Show the rollback commands that will be executed and ask for confirmation.
+def visible(text: str) -> str:
+    """Text from a saved file, with anything that could rewrite the screen spelt out."""
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
 
-    Returns True if the user confirms, False to abort.
+
+def show_rollback_plan(
+    action_id: str,
+    action_type: str,
+    commands: list[str],
+    refused: list[tuple[str, str]] | None = None,
+    ask: bool = True,
+) -> bool:
+    """Show what will run and what will not, and ask for confirmation.
+
+    Returns True if the user confirms; False to abort, or if nothing is asked.
     """
+    refused = refused or []
+    lines = ["Commands to execute:" if commands else "Nothing here can be run."]
+    lines += [f"  ! {visible(cmd)}" for cmd in commands]
+    if refused:
+        lines.append("Stored, but will not be run:")
+        for cmd, why in refused:
+            lines += [f"  x {visible(cmd)}", f"    {why}"]
+    ask = ask and bool(commands)
+    title = f"undoing {visible(action_id)} ({action_type})"
+
     if _plain_mode():
-        print(f"\nRolling back action {action_id} ({action_type})")
-        print("Commands to execute:")
-        for cmd in commands:
-            print(f"  ! {cmd}")
+        print(f"\nRollback: {title}")
+        print("\n".join(lines))
+        if not ask:
+            return False
         r = input("\nProceed with rollback? [yes/no] → ").strip().lower()
         return r in ("yes", "y")
 
     from rich.console import Console
+    from rich.markup import escape
     from rich.panel import Panel
 
     console = Console()
     console.print()
     console.print(
         Panel(
-            f"[bold magenta]Rollback Plan[/] — undoing [bold]{action_id}[/] ({action_type})",
+            f"[bold magenta]Rollback Plan[/]: {escape(title)}",
             border_style="magenta",
             padding=(0, 2),
         )
     )
     console.print()
-    console.print("  [bold]Commands to execute:[/]")
-    for cmd in commands:
-        console.print(f"    [red]![/] {cmd}")
+    for line in lines:
+        # A command is never broken over lines: it must read as it runs
+        console.print(f"  {escape(line)}", highlight=False, soft_wrap=True)
     console.print()
+    if not ask:
+        return False
     response = console.input(
         "[yellow]Proceed with rollback?[/] [dim]\\[yes/no][/] → "
     ).strip().lower()
