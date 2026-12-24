@@ -55,46 +55,101 @@ def _npm_package(word: str) -> bool:
         packages._NPM_VERSION.fullmatch(version))
 
 
-def _screen(command: str) -> tuple[str | None, str]:
-    """The command rebuilt from checked parts, or None and why it is not run."""
+_UPGRADE = {"-U", "--upgrade"}
+
+
+def undo_installs(commands: list[str], installed: set[str]) -> tuple[list[str], list[str]]:
+    """The rollback of the pip installs in *commands*, and what it cannot undo.
+
+    *installed* names what the environment held before they ran: uninstalling
+    any of that would not give it back.
+    """
+    rollbacks: list[str] = []
+    notes: list[str] = []
+    before = {packages._canonical(n) for n in installed}
+    for command in commands:
+        words = _words(command)
+        if "install" not in words:
+            continue
+        at = words.index("install")
+        program, arguments = words[:at], words[at + 1:]
+        if not program or not (Path(program[0]).name in ("pip", "pip.exe")
+                               or program[1:] == ["-m", "pip"]):
+            continue
+        if _UPGRADE & set(arguments):
+            notes.append(f"'{command}' cannot be undone: an upgrade replaces versions "
+                         "that a rollback cannot put back.")
+            continue
+        if not arguments or not all(_plain_requirement(a) for a in arguments):
+            notes.append(f"'{command}' cannot be undone: Shellock cannot tell what it added.")
+            continue
+        added = []
+        for word in arguments:
+            name = packages._canonical(packages.bare_name(word, "python"))
+            if name == "pip":
+                notes.append("A rollback keeps pip itself.")
+            elif name in before:
+                notes.append(f"A rollback keeps '{name}': it was already installed.")
+            else:
+                added.append(word)
+        if added:
+            rollbacks.append(join([*program, "uninstall", "-y", *added]))
+    return rollbacks, notes
+
+
+def _screen(command: str) -> tuple[str | None, str, str]:
+    """The command rebuilt from checked parts (or None and why), and a note."""
     unknown = "it is not a command Shellock stores for a rollback."
     words = _words(command)
     if not command.isprintable() or not words:
-        return None, unknown
+        return None, unknown, ""
     # cmd.exe expands %NAME% even between quotes
     if os.name == "nt" and "%" in command:
-        return None, unknown
+        return None, unknown, ""
 
     remove = ["rmdir", "/s", "/q"] if os.name == "nt" else ["rm", "-rf"]
     if words[:-1] == remove:
         env = removable(words[-1])
         if env is None:
-            return None, "it would not remove one environment in Shellock's own folder."
-        return join([*remove, str(env)]), ""
+            return None, "it would not remove one environment in Shellock's own folder.", ""
+        return join([*remove, str(env)]), "", ""
     if words[:2] == ["npm", "uninstall"]:
         if words[2:] and all(_npm_package(w) for w in words[2:]):
-            return join(words), ""
-        return None, unknown
+            return join(words), "", ""
+        return None, unknown, ""
 
     arguments = _pip_arguments(words)
     if arguments is None:
-        return None, ("it does not use the pip of an environment Shellock made on "
-                      "this computer." if "pip" in command else unknown)
+        why = ("it does not use the pip of an environment Shellock made on this "
+               "computer." if "pip" in command else unknown)
+        return None, why, ""
     names = arguments[2:]
-    if arguments[:2] != ["uninstall", "-y"] or not names \
-            or not all(_plain_requirement(n) for n in names):
-        return None, unknown
-    return join(words), ""
+    if arguments[:2] != ["uninstall", "-y"]:
+        return None, unknown, ""
+    # Earlier versions stored these for "install --upgrade ..."
+    if _UPGRADE & set(names):
+        return None, ("it came from an upgrade, and uninstalling would not bring the "
+                      "old version back."), ""
+    if not names or not all(_plain_requirement(n) for n in names):
+        return None, unknown, ""
+    kept = [n for n in names if packages._canonical(packages.bare_name(n, "python")) != "pip"]
+    if not kept:
+        return None, "it would remove pip itself.", ""
+    note = "" if kept == names else "pip itself is kept."
+    return join([*words[:len(words) - len(names)], *kept]), "", note
 
 
-def screen(commands: list[str]) -> tuple[list[str], list[tuple[str, str]]]:
-    """Split stored commands into those to run, and those left out with why."""
+def screen(commands: list[str]) -> tuple[list[str], list[tuple[str, str]], list[str]]:
+    """Stored commands to run, those left out with why, and notes on the first."""
     runnable: list[str] = []
     refused: list[tuple[str, str]] = []
+    notes: list[str] = []
     for command in commands:
-        checked, why = _screen(str(command).strip())
+        checked, why, note = _screen(str(command).strip())
         if checked:
             runnable.append(checked)
         else:
             refused.append((str(command), why))
-    return runnable, refused
+        if note:
+            notes.append(note)
+    return runnable, refused, notes

@@ -881,6 +881,7 @@ def show_rollback_plan(
     commands: list[str],
     refused: list[tuple[str, str]] | None = None,
     ask: bool = True,
+    notes: list[str] | None = None,
 ) -> bool:
     """Show what will run and what will not, and ask for confirmation.
 
@@ -893,6 +894,7 @@ def show_rollback_plan(
         lines.append("Stored, but will not be run:")
         for cmd, why in refused:
             lines += [f"  x {visible(cmd)}", f"    {why}"]
+    lines += notes or []
     ask = ask and bool(commands)
     title = f"undoing {visible(action_id)} ({action_type})"
 

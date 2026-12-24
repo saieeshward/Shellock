@@ -628,6 +628,8 @@ def fix(
     from shellock_core.core.environments import is_trusted, record_created
     from shellock_core.core.llm import LLMClient
     from shellock_core.core.module_loader import get_module
+    from shellock_core.core.rollback import undo_installs
+    from shellock_core.modules.python.module import PythonModule
     from shellock_core.modules.python.packages import screen_fix
     from shellock_core.core.schemas import (
         ActionType,
@@ -799,6 +801,7 @@ def fix(
         fix_commands = runnable
         # Snapshot before applying fix. It runs the environment's pip, so only
         # in a trusted one, or one whose pip was just shown and approved
+        snap = None
         if spec.env_path and (trusted or env_pip_used):
             snap = registry.save_snapshot(spec.env_path, label="pre-fix")
             if snap:
@@ -816,18 +819,17 @@ def fix(
             raise typer.Exit(1)
 
         new_venvs = _venvs_to_make(fix_commands)
+        installed_before = PythonModule()._env_packages(spec.env_path)
         result = dispatcher.execute_commands(validated, cwd=cwd)
         for folder in new_venvs:
             if result.all_succeeded and Path(folder).is_dir():
                 record_created(folder)
 
-        # Derive rollback commands: pip install X → pip uninstall -y X
-        fix_rollback_cmds = []
-        for cmd_str in fix_commands:
-            m = re.match(r'^(.*?\bpip\d*(?:\.exe)?["\']?)\s+install\s+(.+)$', cmd_str.strip())
-            if m:
-                pip_exe, pkgs = m.group(1), m.group(2)
-                fix_rollback_cmds.append(f"{pip_exe} uninstall -y {pkgs}")
+        fix_rollback_cmds, not_undone = undo_installs(fix_commands, set(installed_before))
+        for note in not_undone:
+            ui.show_warning(note)
+        if snap and any("upgrade" in note for note in not_undone):
+            ui.show_info(f"The versions from before are listed in {snap}")
 
         registry.record_action(
             project_path=cwd,
@@ -1023,18 +1025,18 @@ def rollback(
     if not target.rollback_commands:
         ui.show_error(
             f"Action '{target.id}' has no stored rollback commands.\n"
-            "This action was recorded before rollback support was added, "
-            "or the module emits no rollback commands for this action type."
+            "Some changes, such as upgrades, cannot be undone safely. The action "
+            "may also be older than rollback support, or of a kind that has none."
         )
         ui.show_info("You can manually undo by running the appropriate commands.")
         raise typer.Exit(1)
 
     # The history file sits in the project: only known shapes of command run
-    commands, refused = screen(target.rollback_commands)
+    commands, refused, notes = screen(target.rollback_commands)
 
     # Confirmation gate (--yes skips the question, not the list)
     confirmed = ui.show_rollback_plan(
-        target.id, target.type.value, commands, refused, ask=not yes)
+        target.id, target.type.value, commands, refused, ask=not yes, notes=notes)
     if not commands:
         ui.show_error("Nothing was run.")
         raise typer.Exit(1)

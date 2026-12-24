@@ -304,3 +304,75 @@ def test_rollback_removes_an_environment_with_a_space_in_its_path(home, monkeypa
     ran = runs(monkeypatch)
     out = shellock("rollback", "--yes")
     assert ran == [f"rm -rf '{env}'"], out.output
+
+
+# ── rollback after fix installs ────────────────────────────────
+
+
+def fix_with(command, home, monkeypatch, installed=()):
+    """Apply a stored fix that runs *command* in an environment holding *installed*."""
+    env = fake_env(envs(home) / "e")
+    site = env / "lib" / "python3.12" / "site-packages"
+    for name in ("pip", *installed):
+        info = site / f"{name}-1.0.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text(f"Name: {name}\nVersion: 1.0\n")
+    saved_spec(env)
+    error = "frobnication in build.py failed with code 7"  # nothing built in knows it
+    registry.save_learned_fix(registry.fingerprint_error(error),
+                              {"action": "install", "commands": [command]}, error)
+    ran = runs(monkeypatch)
+    out = shellock("fix", error, answer="y\n")
+    assert out.exit_code == 0 and len(ran) == 1, out.output
+    [action] = registry.get_recent_actions(".", n=1)
+    return env, out, action["rollback_commands"]
+
+
+@pytest.mark.parametrize("command", [
+    "pip install --upgrade flask", "pip install -U flask", "pip install --upgrade pip",
+])
+def test_an_upgrade_has_no_rollback_and_says_so(command, home, monkeypatch):
+    _, out, stored = fix_with(command, home, monkeypatch, installed=["flask"])
+    assert stored == []
+    assert "cannot be undone" in out.output
+
+
+def test_rollback_never_uninstalls_pip(home, monkeypatch):
+    env, out, stored = fix_with("pip install pip flask", home, monkeypatch)
+    assert stored == [f"{env}/bin/pip uninstall -y flask"]
+    assert "pip itself" in out.output
+
+
+def test_rollback_keeps_a_package_that_was_there_before_the_fix(home, monkeypatch):
+    env, out, stored = fix_with(
+        "pip install 'Python_Dotenv>=1' flask", home, monkeypatch,
+        installed=["python-dotenv"])
+    assert stored == [f"{env}/bin/pip uninstall -y flask"]
+    assert "already installed" in out.output
+
+
+def test_a_new_package_is_still_rolled_back(home, monkeypatch):
+    env, out, stored = fix_with("pip install 'uvicorn[standard]'", home, monkeypatch)
+    assert stored == [f"{env}/bin/pip uninstall -y 'uvicorn[standard]'"]
+    assert "cannot be undone" not in out.output
+
+
+@pytest.mark.parametrize("arguments", [["-y", "--upgrade", "flask"], ["-y", "-U", "flask"],
+                                       ["-y", "pip"]])
+def test_an_old_history_with_a_wrong_rollback_is_refused_plainly(arguments, home, monkeypatch):
+    env = fake_env(envs(home) / "e")
+    saved_rollback(f"{env}/bin/pip uninstall {' '.join(arguments)}")
+    ran = runs(monkeypatch)
+    out = shellock("rollback", answer="yes\n")
+    assert ran == [] and out.exit_code == 1, out.output
+    assert ("pip itself" if "pip" in arguments else "came from an upgrade") in out.output
+
+
+def test_an_init_rollback_that_names_pip_keeps_pip(home, monkeypatch):
+    env = fake_env(envs(home) / "e")
+    saved_rollback(f"{env}/bin/pip uninstall -y pip flask", f"rm -rf {env}")
+    ran = runs(monkeypatch)
+    out = shellock("rollback", answer="yes\n")
+    assert out.exit_code == 0, out.output
+    assert ran == [f"{env}/bin/pip uninstall -y flask", f"rm -rf {env}"]
+    assert "pip itself is kept" in out.output
