@@ -1444,10 +1444,16 @@ def info(
     lock_file = env_path / "shellock.lock"
     if lock_file.exists():
         import json as _json
-        lock_data = _json.loads(lock_file.read_text())
-        pkgs = lock_data.get("packages", {})
+        try:
+            if not lock_file.is_file():
+                raise ValueError("it is not a file")
+            pkgs = _json.loads(lock_file.read_text()).get("packages", {})
+            locked = list(pkgs.items())
+        except (OSError, ValueError, AttributeError, RecursionError) as error:
+            ui.show_error(f"{lock_file} cannot be read: {error}")
+            raise typer.Exit(1) from None
         ui.show_info(f"Locked packages: {len(pkgs)}")
-        for name, ver in list(pkgs.items())[:10]:
+        for name, ver in locked[:10]:
             ui.show_info(f"  {name}=={ver}")
         if len(pkgs) > 10:
             ui.show_info(f"  ... and {len(pkgs) - 10} more")

@@ -400,3 +400,33 @@ def test_generate_into_a_folder_of_the_project():
     assert generate("dockerfile", "--output", "docker/Dockerfile").exit_code == 0
     assert generate("dockerfile").exit_code == 0 and generate("dockerfile").exit_code == 0
     assert generate("github").exit_code == 0
+
+
+# ── 3: a lock file that cannot be read ──────────────────────────
+
+BROKEN_LOCKS = {
+    "not-json": b"{not json", "empty": b"", "not-text": b"\xff\xfe\x00", "a-list": b"[1]",
+    "packages-a-list": b'{"packages": ["flask"]}', "nested-deep": b"[" * 100_000,
+    "a-folder": None,
+}
+
+
+@pytest.mark.parametrize("what", BROKEN_LOCKS)
+def test_info_says_that_a_lock_file_cannot_be_read(what):
+    env = Path.home() / ".shellock" / "envs" / "e"
+    env.mkdir()
+    if BROKEN_LOCKS[what] is None:
+        (env / "shellock.lock").mkdir()
+    else:
+        (env / "shellock.lock").write_bytes(BROKEN_LOCKS[what])
+    out = shellock("info", "e")
+    assert isinstance(out.exception, SystemExit) and out.exit_code == 1, repr(out.exception)
+    assert "shellock.lock cannot be read" in " ".join(out.output.split()), out.output
+
+
+def test_info_lists_a_lock_file_that_is_fine():
+    env = Path.home() / ".shellock" / "envs" / "e"
+    env.mkdir()
+    (env / "shellock.lock").write_text('{"packages": {"flask": "3.0"}}')
+    out = shellock("info", "e")
+    assert out.exit_code == 0 and "flask==3.0" in out.output, out.output
