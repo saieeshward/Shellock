@@ -265,8 +265,16 @@ def init(
     # Package names written by the AI pass the same checks as the ones in fix
     screened_notes: list[str] = []
     if llm_wrote_spec:
+        # From the AI only package names are acted on: hooks are commands, and a
+        # variable or a path can change what a command does
+        dropped = [label for key, label in (("post_hooks", "post-install hooks"),
+                                            ("env_vars", "environment variables"),
+                                            ("env_path", "environment path"))
+                   if spec_dict.pop(key, None)]
         spec_dict["packages"], screened_notes = screen_packages(
             spec_dict.get("packages", []), cwd, active_module.name)
+        if dropped:
+            screened_notes.append(f"Left out from the AI's answer: {', '.join(dropped)}.")
 
     # Build the EnvSpec
     try:

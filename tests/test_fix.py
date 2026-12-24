@@ -225,3 +225,19 @@ def ai_writes(monkeypatch, **spec):
         "shellock_core.core.llm.LLMClient.generate_spec",
         lambda self, **kwargs: {"env_id": "e", "module": kwargs["module_name"], **spec},
     )
+
+
+def test_init_takes_no_commands_paths_or_variables_from_the_ai(monkeypatch):
+    ai_writes(monkeypatch, packages=[{"name": "flask"}],
+              post_hooks=["pip install zorgle", "pip list; touch pwned"],
+              env_vars={"PIP_INDEX_URL": "https://e.example/simple"},
+              env_path="$(touch pwned) x")
+    out = CliRunner().invoke(app, ["init", "web thing", "--dry-run"])
+    assert out.exit_code == 0, out.output
+    commands = planned_commands(out.output)
+    assert len(commands) == 2, commands
+    assert commands[0].startswith("python3 -m venv ") and ".shellock/envs/e" in commands[0]
+    assert commands[1].endswith("/bin/pip install flask")
+    assert "touch" not in out.output and "zorgle" not in out.output
+    assert "e.example" not in out.output
+    assert "post-install hooks, environment variables, environment path" in out.output
