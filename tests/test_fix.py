@@ -206,6 +206,14 @@ def test_a_fix_with_extras_runs_as_one_argument(source, monkeypatch, tmp_path):
     assert ran == [f"{env}/bin/pip install 'uvicorn[standard]'"], out.output
 
 
+def test_a_fix_in_a_folder_with_a_space_can_be_run_and_rolled_back(monkeypatch, tmp_path):
+    env, ran = environment(monkeypatch, tmp_path / "my envs")
+    out = fix("ModuleNotFoundError: No module named 'cv2'", "y\n")
+    assert ran == [f"'{env}/bin/pip' install opencv-python"], out.output
+    [action] = registry.get_recent_actions(".", n=1)
+    assert action["rollback_commands"] == [f"'{env}/bin/pip' uninstall -y opencv-python"]
+
+
 def planned_commands(output):
     """The commands in a plain-mode plan preview."""
     return [line.split("] ", 1)[1] for line in output.splitlines()

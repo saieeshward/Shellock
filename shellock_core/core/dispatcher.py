@@ -18,9 +18,9 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shlex
 import subprocess
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 from shellock_core.core.schemas import Command, Impact
@@ -29,6 +29,26 @@ logger = logging.getLogger(__name__)
 
 # Never run for any module: a script fetched from the network and piped to a shell.
 ALWAYS_BLOCKED = [r"\b(curl|wget)\b[^\n]*\|\s*(sudo\s+)?(ba|z|da)?sh\b"]
+
+
+# What both cmd.exe and a Windows program take exactly as written
+_WINDOWS_PLAIN = re.compile(r"[\w.:/\\\[\]@+~,=-]+")
+# The first word of a command, where part of it may be quoted and hold spaces
+_PROGRAM = re.compile(r"""(?:"[^"]*"|'[^']*'|[^\s"'])+""")
+
+
+def quote(word: str) -> str:
+    """Quote one word for the shell that will run the command."""
+    if os.name != "nt":
+        return shlex.quote(word)
+    if _WINDOWS_PLAIN.fullmatch(word):
+        return word
+    # cmd.exe has no single quotes; a Windows path cannot hold a double one
+    return '"' + word.replace('"', "") + '"'
+
+
+def join(words: list[str]) -> str:
+    return " ".join(quote(word) for word in words)
 
 
 @dataclass
@@ -112,11 +132,10 @@ def validate_commands(
                 break
             # Check if the basename of the first token matches
             # e.g. "/path/to/bin/pip install foo" → "pip install foo"
-            parts = cmd_str.split(None, 1)
-            if parts:
-                basename_cmd = Path(parts[0]).name
-                rest = parts[1] if len(parts) > 1 else ""
-                normalized = f"{basename_cmd} {rest}".strip()
+            program = _PROGRAM.match(cmd_str)
+            if program:
+                basename_cmd = re.split(r"[\\/]", program.group())[-1].strip("\"'")
+                normalized = f"{basename_cmd}{cmd_str[program.end():]}"
                 if normalized.startswith(prefix):
                     allowed = True
                     break

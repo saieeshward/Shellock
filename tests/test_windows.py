@@ -1,0 +1,88 @@
+"""Command strings for Windows, built with the platform set to Windows.
+
+These run on any system and check the text only; nothing here runs cmd.exe.
+"""
+
+import os
+from pathlib import PosixPath, PureWindowsPath
+
+from shellock_core import cli
+from shellock_core.core import dispatcher
+from shellock_core.core.schemas import Command, EnvSpec, Impact
+from shellock_core.modules.node.module import NodeModule
+from shellock_core.modules.python import module as python_module
+from shellock_core.modules.python import packages
+from shellock_core.modules.python.module import PythonModule
+
+HOME = "C:\\Users\\Jo Smith\\envs\\e"
+
+
+def on_windows(context):
+    """Say this is Windows. Restored by the context before pytest needs paths again."""
+    context.setattr(os, "name", "nt")
+
+
+def test_screened_requirements_use_double_quotes(monkeypatch, tmp_path):
+    path = str(tmp_path)
+    with monkeypatch.context() as context:
+        context.setattr(packages, "is_local", lambda *a: False)
+        on_windows(context)
+        fix = packages.screen_fix(
+            {"commands": ["pip install 'flask>=2.0' uvicorn[standard]"]}, "python", path)
+    assert fix["commands"] == ['pip install "flask>=2.0" uvicorn[standard]']
+
+
+def test_the_environments_pip_is_quoted_for_cmd(monkeypatch, tmp_path):
+    for folder in ("plain", "Jo Smith"):
+        env = tmp_path / folder
+        (env / "Scripts").mkdir(parents=True)
+        (env / "Scripts" / "pip.exe").write_text("")
+        spec = EnvSpec(env_id="e", module="python", env_path=str(env))
+        with monkeypatch.context() as context:
+            context.setattr(cli, "Path", PosixPath)  # the files are on this machine
+            on_windows(context)
+            [command] = cli._env_commands(["pip install flask"], spec, "python")
+        pip = f"{env}/Scripts/pip.exe"
+        quoted = f'"{pip}"' if " " in folder else pip
+        assert command == f"{quoted} install flask"
+
+
+def test_python_init_commands(monkeypatch):
+    spec = {"runtime_version": None, "env_path": HOME,
+            "packages": [{"name": "uvicorn", "extras": ["standard"]},
+                         {"name": "flask", "version": ">=2.0"}]}
+    with monkeypatch.context() as context:
+        context.setattr(python_module, "Path", PureWindowsPath)
+        on_windows(context)
+        venv, install = PythonModule().dispatch(spec)
+    assert venv["command"] == f'python -m venv "{HOME}"'
+    assert venv["rollback_command"] == f'rmdir /s /q "{HOME}"'
+    pip = f'"{HOME}\\Scripts\\pip"'
+    assert install["command"] == f'{pip} install uvicorn[standard] "flask>=2.0"'
+    assert install["rollback_command"] == f'{pip} uninstall -y uvicorn[standard] "flask>=2.0"'
+
+
+def test_node_init_commands(monkeypatch, tmp_path):
+    (tmp_path / "package.json").write_text("{}")
+    monkeypatch.chdir(tmp_path)
+    spec = {"packages": [{"name": "express", "version": "^4.0"}, {"name": "@types/node"}]}
+    with monkeypatch.context() as context:
+        context.setattr("shellock_core.modules.node.module.Path", PosixPath)
+        on_windows(context)
+        [install] = NodeModule().dispatch(spec)
+    assert install["command"] == 'npm install "express@^4.0" @types/node'
+
+
+def test_a_quoted_path_with_a_space_passes_the_allowlist():
+    python = PythonModule()
+    for command in (f'"{HOME}\\Scripts\\pip.exe" install flask',
+                    f'"{HOME}\\Scripts\\pip" install flask',
+                    "'/srv/my envs/e/bin/pip' install flask",
+                    "'/srv/o'\"'\"'brien/bin/pip' install flask"):
+        [checked] = dispatcher.validate_commands(
+            [Command(command=command)], python.allowed_commands, python.blocked_patterns)
+        assert checked.impact != Impact.BLOCKED, command
+    [checked] = dispatcher.validate_commands(
+        [Command(command="'/srv/my envs/find' . -delete")],
+        python.allowed_commands, python.blocked_patterns)
+    assert checked.impact == Impact.BLOCKED

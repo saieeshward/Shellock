@@ -14,7 +14,6 @@ import importlib.metadata
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -22,6 +21,7 @@ import sysconfig
 from pathlib import Path
 from typing import Any
 
+from shellock_core.core.dispatcher import quote
 from shellock_core.module_base import ShellockModule
 from shellock_core.modules.python import packages
 
@@ -257,21 +257,18 @@ class PythonModule(ShellockModule):
     # ── Command dispatch ────────────────────────────────────────
 
     def dispatch(self, spec: dict[str, Any]) -> list[dict[str, Any]]:
-        from pathlib import Path as _Path
-
         env_path = spec.get("env_path") or ".venv"
         runtime = _clean_runtime(spec.get("runtime_version"))
         packages = spec.get("packages", [])
 
         is_windows = os.name == "nt"
-        venv = _Path(env_path)
+        venv = Path(env_path)
 
         # Cross-platform python command and paths
         python_cmd = "python" if is_windows else (f"python{runtime}" if runtime else "python3")
         pip_path = str(venv / ("Scripts" if is_windows else "bin") / "pip")
-        # Quote paths that may contain spaces
-        q_env_path = f'"{env_path}"' if " " in env_path else env_path
-        q_pip_path = f'"{pip_path}"' if " " in pip_path else pip_path
+        q_env_path = quote(env_path)
+        q_pip_path = quote(pip_path)
         rollback_rm = f'rmdir /s /q {q_env_path}' if is_windows else f'rm -rf {q_env_path}'
 
         commands = []
@@ -316,7 +313,7 @@ class PythonModule(ShellockModule):
                     pkg_names.append(pkg_str)
                 else:
                     pkg_names.append(str(p))
-            pkg_names = [shlex.quote(p) for p in pkg_names]
+            pkg_names = [quote(p) for p in pkg_names]
 
             commands.append({
                 "command": f"{q_pip_path} install {' '.join(pkg_names)}",
@@ -328,7 +325,7 @@ class PythonModule(ShellockModule):
         # Post hooks
         for hook in spec.get("post_hooks", []):
             scripts_dir = "Scripts" if is_windows else "bin"
-            hook_cmd = str(venv / scripts_dir / hook) if not _Path(hook).is_absolute() else hook
+            hook_cmd = str(venv / scripts_dir / hook) if not Path(hook).is_absolute() else hook
             commands.append({
                 "command": hook_cmd,
                 "impact": "caution",

@@ -12,12 +12,12 @@ from __future__ import annotations
 import json
 import platform
 import re
-import shlex
 import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
 
+from shellock_core.core.dispatcher import join
 from shellock_core.module_base import ShellockModule
 from shellock_core.modules.python.packages import (
     COMMON_LOCAL_NAMES,
@@ -283,7 +283,7 @@ class NodeModule(ShellockModule):
                 else:
                     pkg_names.append(str(p))
 
-            quoted = " ".join(shlex.quote(n) for n in pkg_names)
+            quoted = join(pkg_names)
             commands.append({
                 "command": f"npm install {quoted}",
                 "impact": "safe",

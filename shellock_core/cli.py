@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import os
 import re
-import shlex
 from pathlib import Path
 from typing import Optional
 
@@ -572,7 +571,9 @@ def _env_commands(commands: list[str], spec: "EnvSpec | None", module_name: str)
     pip = _env_pip(spec.env_path)
     if not pip.exists():
         return None
-    return [f"{shlex.quote(str(pip))} {c[4:]}" if c.startswith("pip ") else c for c in commands]
+    from shellock_core.core.dispatcher import quote
+
+    return [f"{quote(str(pip))} {c[4:]}" if c.startswith("pip ") else c for c in commands]
 
 
 @app.command()
@@ -761,7 +762,7 @@ def fix(
         # Derive rollback commands: pip install X → pip uninstall -y X
         fix_rollback_cmds = []
         for cmd_str in fix_commands:
-            m = re.match(r'^(.*?\bpip\d*(?:\.exe)?)\s+install\s+(.+)$', cmd_str.strip())
+            m = re.match(r'^(.*?\bpip\d*(?:\.exe)?["\']?)\s+install\s+(.+)$', cmd_str.strip())
             if m:
                 pip_exe, pkgs = m.group(1), m.group(2)
                 fix_rollback_cmds.append(f"{pip_exe} uninstall -y {pkgs}")

@@ -18,6 +18,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from shellock_core.core.dispatcher import join
+
 # Reviewed: import name -> package name. Each package was looked up on PyPI.
 IMPORT_TO_PACKAGE = {
     "cv2": "opencv-python",
@@ -419,13 +421,13 @@ def _screen_command(
 
     if module == "python" and words and _PYTHON.fullmatch(words[0]):
         if words[0] in {"python", "python3"} and words[1:] == ["-m", "venv", ".venv"]:
-            return shlex.join(words), "", []
+            return join(words), "", []
         if words[1:3] == ["-m", "pip"]:
             words = ["pip", *words[3:]]
     if module == "python" and words and words[0] == "pip3":
         words[0] = "pip"  # only "pip" is turned into the environment's own
     if module == "node" and words == ["npm", "init", "-y"]:
-        return shlex.join(words), "", []
+        return join(words), "", []
     if (len(words) < 2 or words[0] not in _MANAGERS.get(module, ())
             or words[1] not in _VERBS[words[0]]):
         return None, refused, []
@@ -461,7 +463,7 @@ def _screen_command(
     # A bare "npm install" installs what package.json lists; nothing else may be empty
     if not named and (removing or module != "node"):
         return None, refused, []
-    return shlex.join(checked), "", unverified
+    return join(checked), "", unverified
 
 
 def screen_fix(fix: dict[str, Any], module: str, project_path: str) -> dict[str, Any]:
