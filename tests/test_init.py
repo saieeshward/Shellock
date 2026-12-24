@@ -35,6 +35,7 @@ def test_python_installs_only_what_is_named(description, expected):
     ("express api with mongodb", ["express", "mongodb"]),
     ("a Vue.js frontend.", ["vue"]),
     ("react native app", ["react-native", "react"]),
+    ("react-native app", ["react-native", "react"]),
 ])
 def test_node_installs_only_what_is_named(description, expected):
     assert names(spec_for(NodeModule, description)) == expected

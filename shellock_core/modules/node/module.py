@@ -31,6 +31,7 @@ from shellock_core.modules.python.packages import (
 
 _NEEDED_TO_RUN = {
     "react": ["react-dom"],
+    "react-native": ["react"],
     "next": ["react", "react-dom"],
     "@nestjs/core": ["@nestjs/common", "@nestjs/platform-express", "reflect-metadata", "rxjs"],
     "@angular/core": ["@angular/common", "@angular/compiler", "@angular/platform-browser",
