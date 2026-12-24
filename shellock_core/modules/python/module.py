@@ -508,16 +508,30 @@ class PythonModule(ShellockModule):
         if conflicts:
             fix_commands = []
             reasoning_parts = []
+            installed = self._env_packages(context.get("env_path"))
+            unverified = []
             for requirer, required, conflict_pkg, conflict_ver in conflicts:
+                # The error text is not trusted: only a package name may follow
+                if not packages.is_pip_name(conflict_pkg):
+                    continue
+                if not (conflict_pkg.lower() in installed
+                        or packages.is_known(conflict_pkg, "python")):
+                    unverified.append(conflict_pkg)
                 fix_commands.append(f"pip install --upgrade {conflict_pkg}")
                 reasoning_parts.append(
                     f"{requirer} needs {required}, but {conflict_pkg} {conflict_ver} is installed"
                 )
-            return {
+            if not fix_commands:
+                return None
+            result = {
                 "action": "upgrade",
                 "commands": fix_commands,
                 "reasoning": ". ".join(reasoning_parts),
             }
+            if unverified:
+                result["unverified"] = True
+                result["reasoning"] += ". " + packages.unverified_note(unverified, "python")
+            return result
         return None
 
     def _parse_packages_from_description(self, description: str) -> list[str]:

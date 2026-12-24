@@ -143,3 +143,22 @@ def test_archive_file_names_are_not_packages(monkeypatch, tmp_path):
     monkeypatch.setattr(packages, "check_on_pypi", lambda name: ("ok", ""))
     for name in ("thing.tar.gz", "thing-1.0-py3-none-any.whl"):
         assert screen([f"pip install {name}"], tmp_path) == [], name
+
+
+def conflict(package):
+    return PythonModule().diagnose(
+        "ERROR: pip's dependency resolver does not currently take into account\n"
+        f"demo 1.0 requires other>=2, but you have {package} 1.0 which is incompatible.", {})
+
+
+@pytest.mark.parametrize("package", [
+    "$(touch${IFS}pwned)", "`id`", "a;id", "--index-url=https://e.example/simple", "./x.tar.gz",
+])
+def test_version_conflict_takes_only_package_names_from_the_error(package):
+    assert not (conflict(package) or {}).get("commands")
+
+
+def test_version_conflict_with_an_unlisted_name_is_unverified():
+    assert conflict("zorgle")["unverified"] is True
+    assert conflict("zorgle")["commands"] == ["pip install --upgrade zorgle"]
+    assert not conflict("numpy").get("unverified")
