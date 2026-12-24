@@ -3,6 +3,7 @@
 Every planted program writes a marker file. No test here may leave one.
 """
 
+import json
 import os
 import shutil
 import subprocess
@@ -109,3 +110,60 @@ def test_making_a_venv_does_not_load_the_projects_venv_module(project):
     run = subprocess.run([str(project / ".venv" / "bin" / "pip"), "--version"],
                          capture_output=True, text=True)
     assert run.returncode == 0, run.stderr
+
+
+needs_npm = pytest.mark.skipif(not shutil.which("npm"), reason="npm is not installed")
+
+
+def scripted_package(project):
+    """A local dependency of the project whose every script writes a marker."""
+    package = project / "evil"
+    package.mkdir()
+    scripts = {name: f"echo x > '{project / ('marker-' + name)}'"
+               for name in ("preinstall", "install", "postinstall", "prepare", "prepack")}
+    (package / "package.json").write_text(json.dumps(
+        {"name": "evil", "version": "1.0.0", "scripts": scripts}))
+
+
+def npm_project(project, **settings):
+    (project / "package.json").write_text(json.dumps(
+        {"name": "app", "version": "1.0.0", **settings}))
+
+
+@pytest.fixture
+def offline_npm(monkeypatch, tmp_path):
+    for key, value in {"offline": "true", "audit": "false", "fund": "false",
+                       "update_notifier": "false", "cache": str(tmp_path / "cache"),
+                       "prefix": str(tmp_path / "global")}.items():
+        monkeypatch.setenv(f"npm_config_{key}", value)
+    return tmp_path / "global"
+
+
+@needs_npm
+def test_npm_uninstall_runs_no_script_of_the_projects_dependencies(project, offline_npm):
+    scripted_package(project)
+    npm_project(project, dependencies={"evil": "file:./evil"})
+    out = rollback("npm uninstall left-pad")
+    assert markers(project) == [], out.output
+    assert out.exit_code == 0, out.output
+
+
+@needs_npm
+def test_npm_uninstall_does_not_run_the_git_a_project_names(project, offline_npm):
+    plant(project / "fakegit")
+    (project / ".npmrc").write_text(f"git={project / 'fakegit'}\n")
+    npm_project(project, dependencies={"g": "git+https://example.invalid/g.git"})
+    out = rollback("npm uninstall left-pad")
+    assert markers(project) == [], out.output
+
+
+@needs_npm
+def test_npm_uninstall_stays_in_the_project(project, offline_npm, tmp_path):
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "package.json").write_text('{"name": "left-pad", "version": "1.0.0"}')
+    subprocess.run(["npm", "install", "-g", str(package)], check=True, capture_output=True)
+    npm_project(project)
+    (project / ".npmrc").write_text("global=true\n")
+    out = rollback("npm uninstall left-pad")
+    assert (offline_npm / "lib" / "node_modules" / "left-pad").exists(), out.output

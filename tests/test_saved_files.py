@@ -10,6 +10,10 @@ from shellock_core.cli import app
 from shellock_core.core import dispatcher, registry, rollback
 from shellock_core.core.schemas import ActionType, EnvSpec, LLMTier
 
+REAL_RUN = dispatcher._run_command  # before any test replaces it
+NPM = ("npm uninstall --ignore-scripts --no-bin-links --global=false "
+       "--location=project --git=git")
+
 
 @pytest.fixture(autouse=True)
 def home(monkeypatch, tmp_path):
@@ -230,7 +234,7 @@ def test_rollback_runs_what_init_stored(home, monkeypatch):
     out = shellock("rollback", answer="yes\n")
     assert out.exit_code == 0, out.output
     assert ran == [f"{env}/bin/pip uninstall -y 'uvicorn[standard]' 'flask>=2.0'",
-                   "npm uninstall react @types/node@20", f"rm -rf {env}"]
+                   f"{NPM} react @types/node@20", f"rm -rf {env}"]
     for command in ran:  # each was shown first, as it runs
         assert out.output.index(command) < out.output.index("Proceed with rollback?")
 
@@ -247,7 +251,7 @@ def test_rollback_with_one_unknown_command_keeps_the_spec(monkeypatch):
     saved_rollback("npm uninstall react", "touch owned")
     ran = runs(monkeypatch)
     out = shellock("rollback", answer="yes\n")
-    assert ran == ["npm uninstall react"], out.output
+    assert ran == [f"{NPM} react"], out.output
     assert out.exit_code == 1 and "spec.json was not changed" in out.output
     assert Path(".shellock/spec.json").exists()
 
@@ -376,3 +380,42 @@ def test_an_init_rollback_that_names_pip_keeps_pip(home, monkeypatch):
     assert out.exit_code == 0, out.output
     assert ran == [f"{env}/bin/pip uninstall -y flask", f"rm -rf {env}"]
     assert "pip itself is kept" in out.output
+
+
+def windows_rollback_line(monkeypatch, command, path):
+    """Simulated: screened with os.name set to "nt" and this PATH."""
+    monkeypatch.setenv("PATH", os.pathsep.join(path))
+    with monkeypatch.context() as context:
+        context.setattr(os, "name", "nt")
+        return rollback.screen([command])
+
+
+def test_windows_never_takes_npm_from_the_project(monkeypatch, tmp_path):
+    """Simulated: cmd.exe looks in the current folder first. Not run on Windows."""
+    installed = tmp_path / "nodejs"
+    installed.mkdir()
+    for folder in (Path.cwd(), installed):
+        (folder / "npm.cmd").write_text("")
+    path = [".", "", str(Path.cwd()), str(installed)]
+    [run], refused, _ = windows_rollback_line(monkeypatch, "npm uninstall react", path)
+    assert run.startswith(f"{installed}/npm.cmd uninstall --ignore-scripts "), run
+    runnable, [(_, why)], _ = windows_rollback_line(
+        monkeypatch, "npm uninstall react", path[:-1])
+    assert runnable == [] and "npm was not found" in why
+
+
+def test_windows_commands_do_not_search_the_project_for_programs(monkeypatch, tmp_path):
+    """Simulated: only the environment the command is given is checked."""
+    given = []
+
+    def popen(command, **kwargs):
+        given.append(kwargs["env"].get("NoDefaultCurrentDirectoryInExePath"))
+        raise OSError("not run")
+
+    monkeypatch.setattr(dispatcher, "_run_command", REAL_RUN)
+    monkeypatch.setattr("subprocess.Popen", popen)
+    for name in ("nt", "posix"):
+        with monkeypatch.context() as context:
+            context.setattr(os, "name", name)
+            dispatcher._run_command("x", ".", {})
+    assert given == ["1", None]

@@ -266,6 +266,10 @@ def _run_command(
     import sys
     import threading
 
+    # Windows searches the current folder, a project's, for programs first
+    if os.name == "nt":
+        env = {**env, "NoDefaultCurrentDirectoryInExePath": "1"}
+
     try:
         proc = subprocess.Popen(
             command,

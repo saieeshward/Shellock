@@ -102,6 +102,41 @@ def undo_installs(commands: list[str], installed: set[str]) -> tuple[list[str], 
     return rollbacks, notes
 
 
+def _program_outside_project(name: str) -> str | None:
+    """Where PATH has *name*, the project folder and relative entries left out.
+
+    For Windows, where the current folder is searched first.
+    """
+    project = os.path.normcase(os.path.realpath(os.getcwd()))
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        real = os.path.normcase(os.path.realpath(folder))
+        # not commonpath: it raises for folders on two Windows drives
+        if not os.path.isabs(folder) or (real + os.sep).startswith(project + os.sep):
+            continue
+        for ending in (".exe", ".cmd", ".bat"):
+            found = os.path.join(folder, name + ending)
+            if os.path.isfile(found):
+                return found
+    return None
+
+
+def _npm_uninstall(packages_named: list[str]) -> list[str] | None:
+    """"npm uninstall" so that it removes and does nothing else the project says.
+
+    npm also brings the whole tree up to date: --ignore-scripts alone still
+    ran the "prepare" of a "file:" dependency (npm 10), which --no-bin-links
+    stops. A project's .npmrc can name the "git" to run, or say "global".
+    """
+    npm, git = "npm", "git"
+    if os.name == "nt":
+        npm = _program_outside_project("npm")
+        git = _program_outside_project("git") or os.devnull
+        if npm is None:
+            return None
+    return [npm, "uninstall", "--ignore-scripts", "--no-bin-links", "--global=false",
+            "--location=project", f"--git={git}", *packages_named]
+
+
 def _screen(command: str) -> tuple[str | None, str, str]:
     """The command rebuilt from checked parts (or None and why), and a note."""
     unknown = "it is not a command Shellock stores for a rollback."
@@ -119,9 +154,12 @@ def _screen(command: str) -> tuple[str | None, str, str]:
             return None, "it would not remove one environment in Shellock's own folder.", ""
         return join([*remove, str(env)]), "", ""
     if words[:2] == ["npm", "uninstall"]:
-        if words[2:] and all(_npm_package(w) for w in words[2:]):
-            return join(words), "", ""
-        return None, unknown, ""
+        if not words[2:] or not all(_npm_package(w) for w in words[2:]):
+            return None, unknown, ""
+        call = _npm_uninstall(words[2:])
+        if call is None:
+            return None, "npm was not found outside this project folder.", ""
+        return join(call), "", ""
 
     call = _pip_call(words)
     if call is None:
