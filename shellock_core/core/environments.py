@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
-
-from shellock_core.core import registry
 
 
 def envs_dir() -> Path:
@@ -55,26 +52,11 @@ def _real(path: str | Path) -> Path:
     return Path(os.path.normcase(Path(path).resolve()))
 
 
-def _created() -> list[str]:
-    """The environments Shellock made outside its own folder, on this computer."""
-    try:
-        listed = json.loads((registry.SHELLOCK_HOME / "created_envs.json").read_text())
-    except (OSError, ValueError):
-        return []
-    return listed if isinstance(listed, list) else []
-
-
-def record_created(path: str | Path) -> None:
-    listed, real = _created(), str(_real(path))
-    if real not in listed:
-        registry._write_json(registry.SHELLOCK_HOME / "created_envs.json", [*listed, real])
-
-
 def is_trusted(env_path: str | Path) -> bool:
     """May this environment's own programs be taken for the user's?
 
-    A project's saved files can name any folder, so only one inside Shellock's
-    environments folder, or one Shellock made here, is.
+    A project's saved files can name any folder, and a project can put new
+    files at any path inside itself, even where Shellock once made a venv. So
+    only Shellock's environments folder, outside every project, is trusted.
     """
-    real = _real(env_path)
-    return _real(envs_dir()) in real.parents or str(real) in _created()
+    return _real(envs_dir()) in _real(env_path).parents

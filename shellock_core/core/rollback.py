@@ -163,8 +163,8 @@ def _screen(command: str) -> tuple[str | None, str, str]:
 
     call = _pip_call(words)
     if call is None:
-        why = ("it does not use the pip of an environment Shellock made on this "
-               "computer." if "pip" in command else unknown)
+        why = ("it does not use the pip of an environment in ~/.shellock/envs."
+               if "pip" in command else unknown)
         return None, why, ""
     program, arguments = call
     names = arguments[2:]

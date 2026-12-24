@@ -612,12 +612,6 @@ def _env_commands(commands: list[str], spec: "EnvSpec | None", module_name: str)
     return [in_environment(c) for c in commands]
 
 
-def _venvs_to_make(commands: list[str]) -> list[str]:
-    """The folders these commands would newly create an environment in."""
-    made = (re.search(r"\s-m venv ([\w.-]+)$", c) for c in commands)
-    return [m.group(1) for m in made if m and not os.path.lexists(m.group(1))]
-
-
 @app.command()
 def fix(
     error_text: Optional[str] = typer.Argument(
@@ -626,7 +620,7 @@ def fix(
 ) -> None:
     """Diagnose and fix environment errors using the adaptive loop."""
     from shellock_core.core import adaptive, context, dispatcher, registry, ui
-    from shellock_core.core.environments import is_trusted, real_env, record_created
+    from shellock_core.core.environments import is_trusted, real_env
     from shellock_core.core.llm import LLMClient
     from shellock_core.core.module_loader import get_module
     from shellock_core.core.rollback import undo_installs
@@ -794,8 +788,8 @@ def fix(
             view["unverified"] = True  # the default answer becomes no
             view["reasoning"] = (
                 f"{view.get('reasoning') or ''} The environment at {spec.env_path} "
-                "was not made by Shellock on this computer, and a downloaded project "
-                "can bring its own. Say yes only if you know it is yours."
+                "is not in Shellock's own folder (~/.shellock/envs), and a downloaded "
+                "project can bring its own. Say yes only if you know it is yours."
             ).strip()
         shown = diagnosis.model_copy(update={"fix": view})
     should_apply = ui.show_diagnosis(shown, can_run=runnable is not None)
@@ -821,12 +815,8 @@ def fix(
             ui.show_error("Every proposed command was blocked by the safety rules. Nothing was run.")
             raise typer.Exit(1)
 
-        new_venvs = _venvs_to_make(fix_commands)
         installed_before = PythonModule()._env_packages(spec.env_path)
         result = dispatcher.execute_commands(validated, cwd=cwd)
-        for folder in new_venvs:
-            if result.all_succeeded and Path(folder).is_dir():
-                record_created(folder)
 
         fix_rollback_cmds, not_undone = undo_installs(fix_commands, set(installed_before))
         for note in not_undone:
@@ -1324,7 +1314,7 @@ def info(
     run_pip = is_trusted(env_path)
     ui.show_env_details(env_path, run_pip=run_pip)
     if not run_pip:
-        ui.show_info("Packages are not listed: Shellock did not make this environment here.")
+        ui.show_info("Packages are not listed: this environment is not in ~/.shellock/envs.")
 
     # Show lock file info if present
     lock_file = env_path / "shellock.lock"

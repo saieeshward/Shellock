@@ -107,8 +107,9 @@ to leave a package out, also defaults to no, and `--yes` will not run it.
 
 `fix` runs pip from the environment saved in `.shellock/spec.json`, which a
 downloaded project can bring with it. Unless that environment is in
-`~/.shellock/envs`, or Shellock made it on this computer, the default answer is
-no, and `shellock info` does not list its packages. `destroy` accepts only the
+`~/.shellock/envs`, the default answer is no, `shellock info` does not list its
+packages and `rollback` does not run its pip. This includes a project's own
+`.venv`, since a later clone or pull can put other files there. `destroy` accepts only the
 name of one environment.
 
 `rollback` reads its commands from `.shellock/history.json`, so it runs only the

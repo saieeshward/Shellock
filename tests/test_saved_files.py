@@ -1,6 +1,7 @@
 """What Shellock does with names and saved files it cannot vouch for."""
 
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -117,7 +118,7 @@ def test_enter_does_not_run_a_pip_the_project_brought(env_path, home, monkeypatc
     ran = runs(monkeypatch)
     out = shellock("fix", IMPORT_ERROR, answer="\n")
     assert ran == [], out.output
-    assert "was not made by Shellock on this computer" in out.output
+    assert "is not in Shellock's own folder" in out.output
     assert "default no" in out.output
 
 
@@ -148,17 +149,21 @@ def test_enter_means_yes_in_shellocks_own_environment(home, monkeypatch):
     ran = runs(monkeypatch)
     out = shellock("fix", IMPORT_ERROR, answer="\n")
     assert ran == [f"{env}/bin/pip install opencv-python"], out.output
-    assert "not made by Shellock" not in out.output
+    assert "not in Shellock's own folder" not in out.output
 
 
-def test_enter_means_yes_in_a_venv_shellock_made_for_the_project(home, monkeypatch):
+def test_trust_does_not_stay_with_a_path_in_a_project(home, monkeypatch):
+    """A .venv Shellock made is gone, and another is at the same place."""
     saved_spec(envs(home) / "gone")
     ran = runs(monkeypatch, create=True)
     shellock("fix", "error: externally-managed-environment", answer="y\n")
     assert ran == ["python3 -I -m venv .venv"]
+    shutil.rmtree(".venv")
+    fake_env(Path(".venv").resolve())  # as a clone or a pull could bring it
     saved_spec(".venv")
     out = shellock("fix", IMPORT_ERROR, answer="\n")
-    assert ran[-1] == f"{Path.cwd()}/.venv/bin/pip install opencv-python", out.output
+    assert len(ran) == 1, out.output
+    assert "default no" in out.output
 
 
 def test_a_venv_that_was_already_there_is_not_recorded(home, monkeypatch):
