@@ -9,6 +9,7 @@ from typer.testing import CliRunner
 
 from shellock_core.cli import app
 from shellock_core.core import dispatcher, registry, rollback
+from shellock_core.core.environments import note_project
 from shellock_core.core.schemas import ActionType, EnvSpec, LLMTier
 
 REAL_RUN = dispatcher._run_command  # before any test replaces it
@@ -146,7 +147,7 @@ def test_no_snapshot_runs_a_pip_that_was_not_shown(monkeypatch):
 
 def test_enter_means_yes_in_shellocks_own_environment(home, monkeypatch):
     env = fake_env(envs(home) / "e")
-    (env / "shellock.project").write_text(os.path.realpath(os.getcwd()))  # made here
+    note_project(env, ".")  # made here
     saved_spec(env)
     ran = runs(monkeypatch)
     out = shellock("fix", IMPORT_ERROR, answer="\n")
@@ -311,7 +312,7 @@ def test_rollback_never_removes_outside_the_environments_folder(
 def test_rollback_removes_an_environment_with_a_space_in_its_path(home, monkeypatch):
     env = envs(home) / "my env"
     env.mkdir()
-    (env / "shellock.project").write_text(os.path.realpath(os.getcwd()))
+    note_project(env, ".")
     saved_rollback(f"rm -rf '{env}/'")
     ran = runs(monkeypatch)
     out = shellock("rollback", "--yes")

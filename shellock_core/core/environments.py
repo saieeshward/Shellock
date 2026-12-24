@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 from pathlib import Path
 
 
@@ -132,9 +133,10 @@ def linked_note(path: str) -> str:
             "Replace the link with a real file or folder first.")
 
 
-# Which project an environment was made for. Kept inside the environment, where
-# a project's saved files cannot write.
+# Which project an environment was made for: its path, and a number also kept in
+# the project. Another project put at the same path later does not have it.
 _OWNER = "shellock.project"
+
 
 def _record_of(project: str) -> bytes:
     """The path's own bytes: it need not be text the locale can write."""
@@ -142,15 +144,26 @@ def _record_of(project: str) -> bytes:
 
 
 def note_project(env_path: str | Path, project: str) -> None:
+    from shellock_core.core.registry import add_owner_number
+
     if is_trusted(env_path) and Path(env_path).is_dir():
+        # New each time: one a project came with is never taken over
+        number = secrets.token_hex(16)
         try:
-            (Path(env_path) / _OWNER).write_bytes(_record_of(project))
+            add_owner_number(project, number)
+            record = _record_of(project) + b"\n" + number.encode()
+            (Path(env_path) / _OWNER).write_bytes(record)
         except OSError:
             pass  # without it, fix and rollback ask before changing this one
 
 
 def made_for(env_path: str | Path, project: str) -> bool:
+    from shellock_core.core.registry import owner_numbers
+
     try:
-        return (Path(env_path) / _OWNER).read_bytes() == _record_of(project)
+        record = (Path(env_path) / _OWNER).read_bytes()
     except (OSError, ValueError):
         return False
+    path, _, number = record.rpartition(b"\n")
+    return (path == _record_of(project)
+            and number.decode(errors="replace") in owner_numbers(project))

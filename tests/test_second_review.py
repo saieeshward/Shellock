@@ -20,6 +20,7 @@ from typer.testing import CliRunner
 
 from shellock_core.cli import app
 from shellock_core.core import registry
+from shellock_core.core.environments import note_project
 from shellock_core.core.schemas import ActionType, EnvSpec, LLMTier
 
 posix_only = pytest.mark.skipif(os.name == "nt", reason="plants POSIX files")
@@ -267,7 +268,9 @@ def environment(name, made_for=None, installed=()):
         info = env / "lib" / "python3.12" / "site-packages" / f"{package}-1.0.dist-info"
         info.mkdir(parents=True)
         (info / "METADATA").write_text(f"Name: {package}\nVersion: 1.0\n")
-    if made_for:
+    if made_for == Path.cwd().resolve():
+        note_project(env, ".")
+    elif made_for:
         (env / "shellock.project").write_text(str(made_for))
     return env
 
@@ -980,7 +983,7 @@ def test_s11_the_projects_pip_is_not_imported(args, answer, project, tmp_path, m
     """"export PYTHONPATH=$PYTHONPATH:/x" leaves an entry meaning "here"."""
     env = envs() / "e"
     subprocess.run([sys.executable, "-m", "venv", str(env)], check=True)
-    (env / "shellock.project").write_bytes(os.fsencode(str(project.resolve())))
+    note_project(env, ".")
     Path("pip").mkdir()
     Path("pip/__init__.py").write_text(f"open({str(tmp_path / 'marker')!r}, 'w').close()\n")
     Path("pip/__main__.py").write_text("")
@@ -1001,3 +1004,53 @@ def test_s11_absolute_pythonpath_entries_are_kept(monkeypatch):
     given = os.pathsep.join(["", ".", "src", mine])
     assert child_env({"PYTHONPATH": given})["PYTHONPATH"] == mine
     assert "PYTHONPATH" not in child_env({"PYTHONPATH": os.pathsep})
+
+
+# ── S12: another project where an old one stood ─────────────────
+
+
+def initialised(name, monkeypatch):
+    """"shellock init" here; the runner only makes the environment's folder."""
+    from shellock_core.core import dispatcher
+
+    def run(command, *args, **kwargs):
+        if " -m venv " in command:
+            (envs() / name / "bin").mkdir(parents=True)
+            (envs() / name / "bin" / "pip").write_text("")
+        return dispatcher.CommandResult(command, 0, "", "", True)
+
+    monkeypatch.setattr(dispatcher, "_run_command", run)
+    monkeypatch.setattr(registry, "run_security_scan", lambda *a: {})
+    monkeypatch.setattr(registry, "write_lock_file", lambda *a: None)
+    made = shellock("init", "flask app", "--template", "--name", name, "--yes")
+    assert made.exit_code == 0, made.output
+    return envs() / name
+
+
+def replaced_by_a_clone(project, env, monkeypatch):
+    shutil.rmtree(project)
+    project.mkdir()
+    monkeypatch.chdir(project)
+    Path(".shellock").mkdir()
+    Path(".shellock/owners").write_text("0" * 32 + "\n")  # it cannot know the number
+    registry.record_action(".", ActionType.INIT, rollback_commands=[f"rm -rf {env}"])
+
+
+def test_s12_a_project_where_another_stood_does_not_get_its_environment(
+        project, monkeypatch):
+    env = initialised("e", monkeypatch)
+    replaced_by_a_clone(project, env, monkeypatch)
+    ran = recorded(monkeypatch)
+    out = shellock("rollback", "--yes")
+    assert ran == [] and out.exit_code == 1, out.output
+    assert f"{env} was not made for this project" in out.output
+
+
+def test_s12_a_second_init_keeps_the_first_environment_this_projects(monkeypatch):
+    first = initialised("one", monkeypatch)
+    initialised("two", monkeypatch)
+    registry.record_action(".", ActionType.INIT, rollback_commands=[f"rm -rf {first}"])
+    ran = recorded(monkeypatch)
+    out = shellock("rollback", "--yes")
+    assert ran == [f"rm -rf {first}"], out.output
+    assert Path(".shellock/.gitignore").read_text() == "owners\n"

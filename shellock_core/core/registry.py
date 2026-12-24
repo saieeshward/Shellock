@@ -273,6 +273,28 @@ def remove_spec(project_path: str) -> None:
         spec_file.unlink(missing_ok=True)
 
 
+# ── Which environments were made for this project ──────────────
+
+
+def owner_numbers(project_path: str) -> list[str]:
+    numbers = Path(project_path) / ".shellock" / "owners"
+    if _linked(numbers):
+        return []
+    try:
+        return numbers.read_text(errors="replace").split()
+    except OSError:
+        return []
+
+
+def add_owner_number(project_path: str, number: str) -> None:
+    numbers = _project_file(project_path, "owners")
+    with open(numbers, "a") as file:
+        file.write(number + "\n")
+    ignore = numbers.with_name(".gitignore")  # it is this machine's alone
+    if not ignore.is_symlink() and not ignore.exists():
+        ignore.write_text("owners\n")
+
+
 # ── Learned fixes (cross-project knowledge base) ───────────────
 
 
