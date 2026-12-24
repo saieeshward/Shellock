@@ -187,8 +187,14 @@ def is_stdlib(name: str) -> bool:
     return top in sys.stdlib_module_names or top in REMOVED_STDLIB
 
 
-def is_local(name: str, project_path: str, depth: int = 4) -> bool:
-    """Is there a file or folder of this name in the project?"""
+def is_local(name: str, project_path: str, depth: int = 4, python_only: bool = False) -> bool:
+    """Is there a file or folder of this name in the project?
+
+    With *python_only*, only what Python could import counts: a .py file, or a
+    folder that directly holds one.
+    """
+    suffixes = {".py", ".pyx"} if python_only else {".py", ".pyx", ".js", ".ts"}
+
     def walk(folder: Path, left: int) -> bool:
         try:
             entries = list(folder.iterdir())
@@ -196,8 +202,9 @@ def is_local(name: str, project_path: str, depth: int = 4) -> bool:
             return False
         for entry in entries:
             if entry.name == name and entry.is_dir():
-                return True
-            if entry.stem == name and entry.suffix in {".py", ".pyx", ".js", ".ts"}:
+                if not python_only or any(entry.glob("*.py")) or any(entry.glob("*.pyx")):
+                    return True
+            if entry.stem == name and entry.suffix in suffixes:
                 return True
             if (left and entry.is_dir() and not entry.is_symlink()
                     and not entry.name.startswith(".") and entry.name not in _SKIP_DIRS):
@@ -296,7 +303,9 @@ def resolve_import(module_name: str, project_path: str = ".") -> dict[str, Any]:
             "or removed in that version."
         )
 
-    own = is_local(top, project_path)  # their own file wins over any mapping
+    mapped = any(".".join(parts[:n]) in IMPORT_TO_PACKAGE for n in range(1, len(parts) + 1))
+    # their own file wins over any mapping
+    own = is_local(top, project_path, python_only=mapped)
     for length in range(len(parts), 0, -1):
         key = ".".join(parts[:length])
         if key in IMPORT_TO_PACKAGE and not own:
@@ -393,7 +402,7 @@ def check_name(name: str, project_path: str) -> tuple[str | None, str]:
     if not is_pip_name(name):
         return None, f"'{name}' is not a package name."
     if (name in IMPORT_TO_PACKAGE and name not in IMPORT_TO_PACKAGE.values()
-            and not is_local(name, project_path)):
+            and not is_local(name, project_path, python_only=True)):
         return IMPORT_TO_PACKAGE[name], ""
     if is_known(name, "python"):
         return name, ""

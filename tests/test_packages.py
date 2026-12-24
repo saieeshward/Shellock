@@ -90,3 +90,19 @@ def test_your_own_file_wins_over_a_mapped_import_name(module, own, tmp_path):
     fix = packages.screen_fix(
         {"commands": [f"pip install {module.split('.')[0]}"]}, "python", str(tmp_path))
     assert fix["commands"] == []
+
+
+@pytest.mark.parametrize("module,package,other", [
+    ("docx", "python-docx", "assets/docx/template.docx"),
+    ("yaml", "pyyaml", "config/yaml/settings.yaml"),
+    ("git", "GitPython", "docs/git/notes.md"),
+    ("telegram", "python-telegram-bot", "telegram/nested/bot.py"),
+    ("jwt", "pyjwt", "static/js/jwt.js"),
+])
+def test_a_folder_without_python_files_does_not_hide_a_mapped_package(
+        module, package, other, tmp_path):
+    (tmp_path / other).parent.mkdir(parents=True)
+    (tmp_path / other).write_text("")
+    assert diagnose(module, tmp_path)["commands"] == [f"pip install {package}"]
+    fix = packages.screen_fix({"commands": [f"pip install {module}"]}, "python", str(tmp_path))
+    assert fix["commands"] == [f"pip install {package}"]
