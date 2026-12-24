@@ -1178,9 +1178,13 @@ def destroy(
     """Remove a Shellock environment permanently."""
     import shutil as _shutil
     from shellock_core.core import ui
+    from shellock_core.core.environments import env_entry
 
-    envs_dir = Path.home() / ".shellock" / "envs"
-    env_path = envs_dir / env_name
+    env_path = env_entry(env_name)
+    if env_path is None:
+        ui.show_error(f"'{env_name}' is not the name of an environment. Nothing was removed.")
+        ui.show_info("See the names with: shellock envs")
+        raise typer.Exit(1)
 
     if not env_path.is_dir():
         ui.show_error(f"Environment '{env_name}' not found.")
