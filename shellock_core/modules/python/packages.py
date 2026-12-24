@@ -113,6 +113,23 @@ WELL_KNOWN = {
     "transformers", "typer", "uvicorn", "wheel",
 }
 
+# The Python names Shellock recognises in a description
+DESCRIBED = {
+    "fastapi", "flask", "django", "uvicorn", "gunicorn",
+    "requests", "httpx", "aiohttp",
+    "numpy", "pandas", "polars", "scipy", "matplotlib", "seaborn", "plotly",
+    "tensorflow", "torch", "transformers", "xgboost", "nltk", "spacy",
+    "pydantic", "sqlalchemy", "sqlmodel", "marshmallow", "alembic",
+    "celery", "redis", "pytest", "hypothesis", "coverage",
+    "black", "ruff", "mypy", "isort", "flake8", "pylint", "pre-commit",
+    "jupyter", "notebook", "ipython",
+    "scrapy", "selenium", "playwright", "lxml",
+    "click", "typer", "rich", "textual", "tqdm", "pygame",
+    "boto3", "paramiko", "ansible", "openai", "anthropic", "langchain",
+    "fastapi-users", "passlib",
+    "streamlit", "gradio", "dash",
+}
+
 # The npm names Shellock recognises in a description, and those it adds itself.
 # npm names are not checked against the registry, so any other is unverified.
 NPM_WORDS = {
@@ -348,12 +365,19 @@ _VERBS = {
 _MANAGERS = {"python": {"pip"}, "node": {"npm", "yarn", "pnpm"}}
 
 
+def _canonical(name: str) -> str:
+    """A name as PyPI compares it: case, and runs of "-", "_" and ".", aside."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+_KNOWN_PYPI = {_canonical(n) for n in WELL_KNOWN | DESCRIBED | set(IMPORT_TO_PACKAGE.values())}
+
+
 def is_known(package: str, module: str) -> bool:
     """Is this on a reviewed list? A version or extras may follow the name."""
     if module == "node":
         return re.sub(r"(?<!^)@.*", "", package) in KNOWN_NPM  # npm names have case
-    name = re.split(r"[\[<>=!~]", package)[0]
-    return name.lower() in WELL_KNOWN or name in IMPORT_TO_PACKAGE.values()
+    return _canonical(re.split(r"[\[<>=!~]", package)[0]) in _KNOWN_PYPI
 
 
 def unverified_note(names: list[str], module: str) -> str:
@@ -371,7 +395,7 @@ def check_name(name: str, project_path: str) -> tuple[str | None, str]:
     if (name in IMPORT_TO_PACKAGE and name not in IMPORT_TO_PACKAGE.values()
             and not is_local(name, project_path)):
         return IMPORT_TO_PACKAGE[name], ""
-    if name.lower() in WELL_KNOWN or name in IMPORT_TO_PACKAGE.values():
+    if is_known(name, "python"):
         return name, ""
     if is_stdlib(name):
         return None, f"'{name}' is part of Python's standard library."

@@ -546,22 +546,7 @@ class PythonModule(ShellockModule):
 
     def _parse_packages_from_description(self, description: str) -> list[str]:
         """The packages a natural-language description names, in order."""
-        known_packages = {
-            "fastapi", "flask", "django", "uvicorn", "gunicorn",
-            "requests", "httpx", "aiohttp",
-            "numpy", "pandas", "polars", "scipy", "matplotlib", "seaborn", "plotly",
-            "tensorflow", "torch", "transformers", "xgboost", "nltk", "spacy",
-            "pydantic", "sqlalchemy", "sqlmodel", "marshmallow", "alembic",
-            "celery", "redis", "pytest", "hypothesis", "coverage",
-            "black", "ruff", "mypy", "isort", "flake8", "pylint", "pre-commit",
-            "jupyter", "notebook", "ipython",
-            "scrapy", "selenium", "playwright", "lxml",
-            "click", "typer", "rich", "textual", "tqdm", "pygame",
-            "boto3", "paramiko", "ansible", "openai", "anthropic", "langchain",
-            "fastapi-users", "passlib",
-            "streamlit", "gradio", "dash",
-        }
-        known = {name: name for name in known_packages}
+        known = {name: name for name in packages.DESCRIBED}
         known.update({p.lower(): p for p in packages.IMPORT_TO_PACKAGE.values()})
 
         # Aliases: common user terms → actual package names

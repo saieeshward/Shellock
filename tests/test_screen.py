@@ -231,3 +231,24 @@ def test_no_pip_word_may_end_like_a_file(word, monkeypatch, tmp_path):
 def test_no_spec_package_may_end_like_a_file(item, tmp_path):
     kept, notes = packages.screen_packages([item], str(tmp_path))
     assert kept == [] and notes
+
+
+@pytest.mark.parametrize("name", [
+    "PyYAML", "Pillow", "polars", "tqdm", "plotly", "anthropic", "pre-commit", "pre_commit",
+    "Flask-Cors", "Flask_SQLAlchemy", "discord-py", "Django",
+])
+def test_listed_packages_are_known_however_they_are_spelt(name, tmp_path):
+    fix = packages.screen_fix({"commands": [f"pip install {name}"]}, "python", str(tmp_path))
+    assert fix["commands"] == [f"pip install {name}"]  # offline, so from the list alone
+    assert not fix.get("unverified")
+    assert packages.is_known(f"{name}>=1", "python")
+
+
+@pytest.mark.parametrize("name", [
+    "py-yaml", "precommit", "pill-ow", "flaskcors", "polars2", "requestss",
+])
+def test_a_near_miss_is_not_a_listed_package(name, monkeypatch, tmp_path):
+    assert screen([f"pip install {name}"], tmp_path) == []  # offline: unchecked
+    on_pypi(monkeypatch)
+    fix = packages.screen_fix({"commands": [f"pip install {name}"]}, "python", str(tmp_path))
+    assert fix["unverified"] is True
