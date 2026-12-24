@@ -107,10 +107,10 @@ WELL_KNOWN = {
     "aiohttp", "alembic", "black", "boto3", "celery", "click", "django",
     "fastapi", "flake8", "flask", "gradio", "gunicorn", "httpx", "ipython",
     "isort", "jupyter", "lxml", "matplotlib", "mypy", "numpy", "openai",
-    "pandas", "playwright", "pydantic", "pylint", "pymongo", "pytest", "redis",
+    "pandas", "pip", "playwright", "pydantic", "pylint", "pymongo", "pytest", "redis",
     "requests", "rich", "ruff", "scipy", "scrapy", "seaborn", "selenium",
     "setuptools", "sqlalchemy", "streamlit", "tensorflow", "torch",
-    "transformers", "typer", "uvicorn",
+    "transformers", "typer", "uvicorn", "wheel",
 }
 
 # The npm names Shellock recognises in a description, and those it adds itself.
@@ -422,7 +422,7 @@ def _screen_command(
         return None, refused, []
 
     if module == "python" and words and _PYTHON.fullmatch(words[0]):
-        if words[0] in {"python", "python3"} and words[1:] == ["-m", "venv", ".venv"]:
+        if words[1:] == ["-m", "venv", ".venv"]:
             return join(words), "", []
         if words[1:3] == ["-m", "pip"]:
             words = ["pip", *words[3:]]
@@ -434,6 +434,8 @@ def _screen_command(
             or words[1] not in _VERBS[words[0]]):
         return None, refused, []
 
+    if words[0] == "npm" and words[1] in {"i", "add"}:
+        words[1] = "install"  # the spelling the allowlist knows
     removing = words[1] in {"uninstall", "remove"}
     checked, named, unverified = words[:2], 0, []
     for word in words[2:]:

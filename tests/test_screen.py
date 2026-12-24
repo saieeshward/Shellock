@@ -6,6 +6,7 @@ import pytest
 
 from shellock_core.core import dispatcher
 from shellock_core.core.schemas import Command, Impact
+from shellock_core.modules.node.module import NodeModule
 from shellock_core.modules.python import packages
 from shellock_core.modules.python.module import PythonModule
 
@@ -172,3 +173,19 @@ def test_version_conflict_with_an_unlisted_name_is_unverified():
 def test_extras_survive_screening(requirement, tmp_path):
     [command] = screen([f"pip install {requirement}"], tmp_path)
     assert shlex.split(command) == ["pip", "install", requirement]
+
+
+@pytest.mark.parametrize("module,command,kept", [
+    ("node", "npm i express", "npm install express"),
+    ("node", "npm add express", "npm install express"),
+    ("python", "python3.11 -m venv .venv", "python3.11 -m venv .venv"),
+    ("python", "pip install --upgrade pip wheel", "pip install --upgrade pip wheel"),
+])
+def test_everyday_spellings_are_kept_and_can_run(module, command, kept, tmp_path):
+    fix = packages.screen_fix({"commands": [command]}, module, str(tmp_path))
+    assert fix["commands"] == [kept]
+    assert not fix.get("unverified")
+    ecosystem = PythonModule() if module == "python" else NodeModule()
+    [checked] = dispatcher.validate_commands(
+        [Command(command=kept)], ecosystem.allowed_commands, ecosystem.blocked_patterns)
+    assert checked.impact != Impact.BLOCKED
