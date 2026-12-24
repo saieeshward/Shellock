@@ -332,8 +332,9 @@ _HARMLESS_FLAGS = {"-U", "--upgrade", "--legacy-peer-deps", "-D", "--save-dev", 
 _NPM_NAME = re.compile(r"^(@[a-z0-9~-][a-z0-9._~-]*/)?[a-z0-9~-][a-z0-9._~-]*$", re.IGNORECASE)
 # A version or tag, never a path, URL or "user/repo"
 _NPM_VERSION = re.compile(r"[\w.^~*<>=+-]*")
-# npm and pip read these as a file to install, not as a registry name
-_ARCHIVES = (".tgz", ".tar", ".tar.gz", ".tar.bz2", ".tar.xz", ".zip", ".whl")
+# npm and pip read a word with one of these endings as a file to install
+_ARCHIVES = (".tgz", ".tar", ".tar.gz", ".tar.bz2", ".tbz", ".tar.xz", ".txz", ".tlz",
+             ".tar.lz", ".tar.lzma", ".zip", ".whl")
 _EXTRA = re.compile(r"[\w.-]+")
 _VERSION = re.compile(r"[\w.*+!,<>=~-]*")  # no space, "@", "/" or ":"
 _PYTHON = re.compile(r"python(3(\.\d+)?)?")
@@ -461,7 +462,10 @@ def _screen_command(
             name, why = check_name(requirement.group(1), project_path)
             if name is None:
                 return None, f"{refused} {why}", []
-            checked.append(name + (requirement.group(2) or "") + requirement.group(3))
+            word = name + (requirement.group(2) or "") + requirement.group(3)
+            if word.lower().endswith(_ARCHIVES):  # pip would read a file
+                return None, refused, []
+            checked.append(word)
             if not is_known(name, module):
                 unverified.append(name)
     # A bare "npm install" installs what package.json lists; nothing else may be empty
@@ -522,6 +526,10 @@ def screen_packages(
         if name is None:
             notes.append(f"Left out '{item.get('name')}'. {why}")
             continue
-        item["name"] = name + (requirement.group(2) or "") + requirement.group(3)
+        written = name + (requirement.group(2) or "") + requirement.group(3)
+        if (written + str(item.get("version") or "")).lower().endswith(_ARCHIVES):
+            notes.append(f"Left out '{item.get('name')}'. pip would read it as a file.")
+            continue
+        item["name"] = written
         kept.append(item)
     return kept, notes

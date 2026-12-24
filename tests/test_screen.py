@@ -212,3 +212,22 @@ def test_everyday_spellings_are_kept_and_can_run(module, command, kept, tmp_path
 def test_an_ai_npm_name_in_another_case_is_unverified(tmp_path):
     fix = packages.screen_fix({"commands": ["npm install React"]}, "node", str(tmp_path))
     assert fix["unverified"] is True
+
+
+@pytest.mark.parametrize("word", [
+    "flask==1.zip", "flask==1.tar.gz", "flask>=1.WHL", "flask==1.tbz", "flask==1.txz",
+    "flask==1.tlz", "flask==1.tar.lz", "flask==1.tar.lzma", "evil.tbz", "evil.tar.lzma",
+])
+def test_no_pip_word_may_end_like_a_file(word, monkeypatch, tmp_path):
+    on_pypi(monkeypatch)
+    assert screen([f"pip install {word}"], tmp_path) == []
+
+
+@pytest.mark.parametrize("item", [
+    {"name": "flask", "version": "1.zip"},
+    {"name": "flask", "version": "==1.tar.bz2"},
+    {"name": "flask==1.whl"},
+])
+def test_no_spec_package_may_end_like_a_file(item, tmp_path):
+    kept, notes = packages.screen_packages([item], str(tmp_path))
+    assert kept == [] and notes
