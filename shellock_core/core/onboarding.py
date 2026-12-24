@@ -11,9 +11,9 @@ Total time: ~30 seconds, one-time only.
 
 from __future__ import annotations
 
-import shutil
 from typing import Any
 
+from shellock_core.core.programs import find_program
 from shellock_core.core import context, registry, ui
 from shellock_core.core.module_loader import detect_modules, discover_modules, load_module
 from shellock_core.core.schemas import LLMTier, UserProfile
@@ -128,7 +128,7 @@ def _setup_local_llm(system_info: Any, config: Any) -> Any:
         return config
 
     # Ollama installed but not running?
-    if shutil.which("ollama"):
+    if find_program("ollama"):
         ui.show_warning("Ollama is installed but not running.")
         ui.show_info("  Start it with: ollama serve")
         r = _prompt("Press Enter once running, or type 'skip'")

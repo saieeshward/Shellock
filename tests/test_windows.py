@@ -10,7 +10,7 @@ from pathlib import PosixPath, PureWindowsPath
 import pytest
 
 from shellock_core import cli
-from shellock_core.core import dispatcher
+from shellock_core.core import dispatcher, programs
 from shellock_core.core.schemas import Command, EnvSpec, Impact
 from shellock_core.modules.node.module import NodeModule
 from shellock_core.modules.python import module as python_module
@@ -101,7 +101,9 @@ def windows_python(monkeypatch, runtime, installed, exit_code=0):
 
     with monkeypatch.context() as context:
         context.setattr(PythonModule, "introspect", lambda self, path=None: {})
-        context.setattr("shutil.which", lambda n: "python.exe" if installed and n == "python" else None)
+        found = lambda n: "C:/py/python.exe" if installed and n == "python" else None
+        context.setattr(python_module, "find_program", found)
+        context.setattr(programs, "find_program", found)
         context.setattr(subprocess, "run", run)
         on_windows(context)
         warnings = PythonModule().validate_spec({"runtime_version": runtime, "packages": []})
@@ -127,7 +129,7 @@ def test_windows_with_another_version_is_a_caution(runtime, monkeypatch):
     [caution] = warnings
     assert caution["level"] == "caution"
     assert runtime in caution["message"] and "3.12.1" in caution["message"]
-    assert asked == [["python", "--version"]]
+    assert asked == [["C:/py/python.exe", "--version"]]  # by path, not by name
 
 
 @pytest.mark.parametrize("runtime", ["3", "3.12", "3.12.1", None])

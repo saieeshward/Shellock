@@ -293,7 +293,8 @@ def fingerprint_error(stderr: str) -> str:
 def save_snapshot(env_path: str, label: str = "pre-fix") -> Path | None:
     """Save a snapshot of the environment's installed packages before a fix."""
     import shutil
-    import subprocess as _sp
+
+    from shellock_core.core import programs
 
     env = Path(env_path)
     if not env.is_dir():
@@ -323,7 +324,7 @@ def save_snapshot(env_path: str, label: str = "pre-fix") -> Path | None:
         pip_path = env / "Scripts" / "pip.exe"
     if pip_path.exists():
         try:
-            result = _sp.run(
+            result = programs.run(
                 [str(pip_path), "freeze"],
                 capture_output=True, text=True, timeout=15,
             )
@@ -336,7 +337,7 @@ def save_snapshot(env_path: str, label: str = "pre-fix") -> Path | None:
     pkg_json = env / "package.json"
     if pkg_json.exists():
         try:
-            result = _sp.run(
+            result = programs.run(
                 ["npm", "ls", "--json", "--depth=0"],
                 capture_output=True, text=True, timeout=15, cwd=str(env),
             )
@@ -354,7 +355,7 @@ def save_snapshot(env_path: str, label: str = "pre-fix") -> Path | None:
 
 def write_lock_file(env_path: str, module_name: str) -> Path | None:
     """Write a lock file capturing exact installed versions."""
-    import subprocess as _sp
+    from shellock_core.core import programs
 
     env = Path(env_path)
     if not env.is_dir():
@@ -373,7 +374,7 @@ def write_lock_file(env_path: str, module_name: str) -> Path | None:
             pip_path = env / "Scripts" / "pip.exe"
         if pip_path.exists():
             try:
-                result = _sp.run(
+                result = programs.run(
                     [str(pip_path), "freeze"],
                     capture_output=True, text=True, timeout=15,
                 )
@@ -386,7 +387,7 @@ def write_lock_file(env_path: str, module_name: str) -> Path | None:
                 pass
     elif module_name == "node":
         try:
-            result = _sp.run(
+            result = programs.run(
                 ["npm", "ls", "--json", "--depth=0"],
                 capture_output=True, text=True, timeout=15, cwd=str(env),
             )
@@ -406,8 +407,8 @@ def write_lock_file(env_path: str, module_name: str) -> Path | None:
 
 def run_security_scan(env_path: str, module_name: str) -> dict[str, Any]:
     """Run pip-audit or npm audit and return results."""
-    import shutil
-    import subprocess as _sp
+    from shellock_core.core import programs
+    from shellock_core.core.programs import find_program
 
     results: dict[str, Any] = {"scanned": False, "vulnerabilities": [], "tool": None}
 
@@ -417,10 +418,10 @@ def run_security_scan(env_path: str, module_name: str) -> dict[str, Any]:
             pip_path = Path(env_path) / "Scripts" / "pip.exe"
 
         # Try pip-audit first
-        if shutil.which("pip-audit"):
+        if find_program("pip-audit"):
             results["tool"] = "pip-audit"
             try:
-                result = _sp.run(
+                result = programs.run(
                     ["pip-audit", "--format=json", f"--python={pip_path.parent / 'python'}"],
                     capture_output=True, text=True, timeout=60,
                 )
@@ -434,7 +435,7 @@ def run_security_scan(env_path: str, module_name: str) -> dict[str, Any]:
             # Fallback: pip check for broken deps
             results["tool"] = "pip-check"
             try:
-                result = _sp.run(
+                result = programs.run(
                     [str(pip_path), "check"],
                     capture_output=True, text=True, timeout=30,
                 )
@@ -447,7 +448,7 @@ def run_security_scan(env_path: str, module_name: str) -> dict[str, Any]:
     elif module_name == "node":
         results["tool"] = "npm-audit"
         try:
-            result = _sp.run(
+            result = programs.run(
                 ["npm", "audit", "--json"],
                 capture_output=True, text=True, timeout=60,
                 cwd=env_path,

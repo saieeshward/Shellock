@@ -59,6 +59,7 @@ def _activate_env(env_name: str, env_path: str) -> None:
     """Spawn a subshell with the given environment activated."""
     import subprocess
     from shellock_core.core import ui
+    from shellock_core.core.programs import find_program
 
     is_windows = os.name == "nt"
     bin_dir = Path(env_path) / ("Scripts" if is_windows else "bin")
@@ -75,7 +76,10 @@ def _activate_env(env_name: str, env_path: str) -> None:
     env["SHELLOCK_ENV"] = env_name
 
     if is_windows:
-        shell = os.environ.get("COMSPEC", "cmd.exe")
+        shell = os.environ.get("COMSPEC") or find_program("cmd")
+        if shell is None:
+            ui.show_warning("cmd.exe was not found.")
+            return
         shell_args = [shell]
     else:
         shell = os.environ.get("SHELL", "/bin/sh")
@@ -97,14 +101,14 @@ def _env_pip(env_path: str) -> Path:
 
 def _check_conflicts(spec: "EnvSpec", module: "ShellockModule") -> str | None:
     """Run a quick conflict pre-detection before install."""
-    import subprocess
+    from shellock_core.core import programs
     # A dry run can still build packages, so it too uses only the environment's
     # pip: before that exists there is no check
     if (module.name == "python" and spec.packages and spec.env_path
             and _env_pip(spec.env_path).exists()):
         pkg_names = [p.to_install_string() for p in spec.packages]
         try:
-            result = subprocess.run(
+            result = programs.run(
                 [str(_env_pip(spec.env_path)), "install", "--dry-run", "--report", "-", *pkg_names],
                 capture_output=True, text=True, timeout=30,
             )
@@ -150,6 +154,7 @@ def init(
     from shellock_core.core.environments import note_project
     from shellock_core.core.llm import LLMClient
     from shellock_core.core.module_loader import detect_modules, get_module
+    from shellock_core.core.programs import find_program
     from shellock_core.modules.python.module import _clean_runtime as plain_version
     from shellock_core.modules.python.packages import (
         bare_name,
@@ -269,8 +274,7 @@ def init(
                     if better_name:
                         spec_dict["env_id"] = better_name
         else:
-            import shutil
-            if shutil.which("ollama"):
+            if find_program("ollama"):
                 ui.show_warning("Ollama installed but not running. Start with: ollama serve")
             if config.llm_api_key:
                 ui.show_info("Trying Gemini cloud fallback...")
@@ -643,6 +647,7 @@ def fix(
     from shellock_core.core.environments import is_trusted, real_env
     from shellock_core.core.llm import LLMClient
     from shellock_core.core.module_loader import get_module
+    from shellock_core.core.programs import find_program
     from shellock_core.core.rollback import undo_installs
     from shellock_core.modules.python.module import PythonModule
     from shellock_core.modules.python.packages import screen_fix
@@ -778,8 +783,7 @@ def fix(
                     error_fingerprint=fingerprint,
                 )
         else:
-            import shutil
-            if shutil.which("ollama"):
+            if find_program("ollama"):
                 ui.show_info("Ollama is installed but not running — skipping LLM diagnosis. Start with: ollama serve")
 
     # Layer 4: "I don't know"
@@ -1560,8 +1564,7 @@ def uninstall(
 ) -> None:
     """Remove Shellock global data and uninstall the package."""
     import shutil as _shutil
-    import subprocess as _subprocess
-    from shellock_core.core import ui
+    from shellock_core.core import programs, ui
 
     shellock_dir = Path.home() / ".shellock"
     local_dir = Path(os.getcwd()) / ".shellock"
@@ -1606,7 +1609,7 @@ def uninstall(
     # ── Uninstall the pip package ────────────────────────────────
     ui.show_info("Running: pip uninstall -y shellock")
     try:
-        proc = _subprocess.run(
+        proc = programs.run(
             ["pip", "uninstall", "-y", "shellock"],
             capture_output=True,
             text=True,

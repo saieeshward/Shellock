@@ -14,6 +14,7 @@ from pathlib import Path
 
 from shellock_core.core.dispatcher import join
 from shellock_core.core.environments import is_trusted, made_for, real_env, removable
+from shellock_core.core.programs import find_program
 from shellock_core.modules.python import packages
 
 
@@ -105,24 +106,6 @@ def undo_installs(commands: list[str], installed: set[str]) -> tuple[list[str], 
     return rollbacks, notes
 
 
-def _program_outside_project(name: str) -> str | None:
-    """Where PATH has *name*, the project folder and relative entries left out.
-
-    For Windows, where the current folder is searched first.
-    """
-    project = os.path.normcase(os.path.realpath(os.getcwd()))
-    for folder in os.environ.get("PATH", "").split(os.pathsep):
-        real = os.path.normcase(os.path.realpath(folder))
-        # not commonpath: it raises for folders on two Windows drives
-        if not os.path.isabs(folder) or (real + os.sep).startswith(project + os.sep):
-            continue
-        for ending in (".exe", ".cmd", ".bat"):
-            found = os.path.join(folder, name + ending)
-            if os.path.isfile(found):
-                return found
-    return None
-
-
 def _npm_uninstall(packages_named: list[str]) -> list[str] | None:
     """"npm uninstall" so that it removes and does nothing else the project says.
 
@@ -132,8 +115,8 @@ def _npm_uninstall(packages_named: list[str]) -> list[str] | None:
     """
     npm, git = "npm", "git"
     if os.name == "nt":
-        npm = _program_outside_project("npm")
-        git = _program_outside_project("git") or os.devnull
+        npm = find_program("npm")
+        git = find_program("git") or os.devnull
         if npm is None:
             return None
     return [npm, "uninstall", "--ignore-scripts", "--no-bin-links", "--global=false",

@@ -12,11 +12,12 @@ from __future__ import annotations
 import json
 import platform
 import re
-import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
 
+from shellock_core.core import programs
+from shellock_core.core.programs import find_program
 from shellock_core.core.dispatcher import join
 from shellock_core.module_base import ShellockModule
 from shellock_core.modules.python.packages import (
@@ -106,7 +107,7 @@ class NodeModule(ShellockModule):
 
     def introspect(self, project_path: str | None = None) -> dict[str, Any]:
         result: dict[str, Any] = {
-            "node_available": shutil.which("node") is not None,
+            "node_available": find_program("node") is not None,
             "node_version": None,
             "npm_version": None,
             "nvm_available": False,
@@ -117,7 +118,7 @@ class NodeModule(ShellockModule):
         # Node version
         if result["node_available"]:
             try:
-                proc = subprocess.run(
+                proc = programs.run(
                     ["node", "--version"],
                     capture_output=True, text=True, timeout=5,
                 )
@@ -127,10 +128,10 @@ class NodeModule(ShellockModule):
                 pass
 
         # npm version
-        if shutil.which("npm"):
+        if find_program("npm"):
             result["package_managers"].append("npm")
             try:
-                proc = subprocess.run(
+                proc = programs.run(
                     ["npm", "--version"],
                     capture_output=True, text=True, timeout=5,
                 )
@@ -140,7 +141,7 @@ class NodeModule(ShellockModule):
                 pass
 
         for mgr in ["yarn", "pnpm"]:
-            if shutil.which(mgr):
+            if find_program(mgr):
                 result["package_managers"].append(mgr)
 
         # nvm
@@ -162,7 +163,7 @@ class NodeModule(ShellockModule):
         node_modules = Path(project_path) / "node_modules"
         if node_modules.is_dir():
             try:
-                proc = subprocess.run(
+                proc = programs.run(
                     ["npm", "ls", "--json", "--depth=0"],
                     capture_output=True, text=True, timeout=10,
                     cwd=project_path,
@@ -435,10 +436,10 @@ class NodeModule(ShellockModule):
 def _node_install_hint() -> str:
     """Say how the user can get Node.js on this platform; Shellock does not install it."""
     system = platform.system().lower()
-    if system == "darwin" and shutil.which("brew"):
+    if system == "darwin" and find_program("brew"):
         return "brew install node"
-    if system == "linux" and shutil.which("apt"):
+    if system == "linux" and find_program("apt"):
         return "sudo apt install nodejs npm"
-    if system == "linux" and (shutil.which("dnf") or shutil.which("yum")):
+    if system == "linux" and (find_program("dnf") or find_program("yum")):
         return "sudo dnf install nodejs npm"
     return "See https://nodejs.org/en/download/"

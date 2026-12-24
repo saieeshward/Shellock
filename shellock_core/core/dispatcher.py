@@ -269,6 +269,10 @@ def _run_command(
     # Windows searches the current folder, a project's, for programs first
     if os.name == "nt":
         env = {**env, "NoDefaultCurrentDirectoryInExePath": "1"}
+        # shell=True reads COMSPEC, and without it looks for "cmd.exe" here first
+        if not os.environ.get("COMSPEC"):
+            os.environ["COMSPEC"] = os.path.join(
+                os.environ.get("SystemRoot", r"C:\Windows"), "System32", "cmd.exe")
 
     try:
         proc = subprocess.Popen(

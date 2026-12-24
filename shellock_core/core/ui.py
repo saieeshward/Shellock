@@ -664,7 +664,6 @@ def show_profile(
 def show_envs(envs_dir: Any) -> None:
     """List all Shellock environments with details."""
     from pathlib import Path
-    import subprocess
 
     envs_path = Path(envs_dir)
     env_dirs = sorted(
@@ -792,6 +791,8 @@ def _get_env_info(env_dir: Any, run_pip: bool = True) -> dict[str, Any]:
     from pathlib import Path
     import subprocess
 
+    from shellock_core.core import programs
+
     env_dir = Path(env_dir)
     info: dict[str, Any] = {}
 
@@ -810,7 +811,7 @@ def _get_env_info(env_dir: Any, run_pip: bool = True) -> dict[str, Any]:
 
     if run_pip and pip_path.exists():
         try:
-            proc = subprocess.run(
+            proc = programs.run(
                 [str(pip_path), "list", "--format=columns"],
                 capture_output=True, text=True, timeout=10,
             )

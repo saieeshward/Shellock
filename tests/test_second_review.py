@@ -100,3 +100,154 @@ def test_s1_fix_still_makes_a_venv_that_is_not_there():
     out = shellock("fix", answer="\n")
     assert out.exit_code == 0, out.output
     assert Path(".venv/bin/pip").exists(), out.output
+
+
+# ── S2: programs in the project, on Windows ─────────────────────
+
+
+def planted_and_installed(monkeypatch, tmp_path, names):
+    """Each name in the project and in an installed folder; PATH lists both."""
+    installed = tmp_path / "installed"
+    installed.mkdir()
+    for name in names:
+        for folder in (Path.cwd(), installed):
+            (folder / name).write_text("")
+    monkeypatch.setenv("PATH", os.pathsep.join([".", "", str(Path.cwd()), str(installed)]))
+    return installed
+
+
+def on_simulated_windows(monkeypatch, tmp_path, names, act):
+    """Run *act* with os.name "nt" and return (program, env) for each start.
+
+    Simulated, not run on Windows: the fakes search the current folder first,
+    as CreateProcess and shutil.which before Python 3.12 do.
+    """
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import PosixPath
+
+    installed = planted_and_installed(monkeypatch, tmp_path, names)
+    started = []
+
+    def which(name, *args, **kwargs):
+        for folder in [".", *os.environ["PATH"].split(os.pathsep)]:
+            for ending in ("", ".exe", ".cmd", ".bat"):
+                found = os.path.join(folder or ".", name + ending)
+                if os.path.isfile(found):
+                    return found
+        return None
+
+    def run(args, *a, **kwargs):
+        program = args[0]
+        if not os.path.dirname(program):
+            program = which(program) or program
+        started.append((os.path.abspath(program), kwargs.get("env")))
+        return subprocess.CompletedProcess(args, 0, "Python 3.12.1\n", "")
+
+    with monkeypatch.context() as context:
+        for module in ("cli", "modules.python.module", "modules.node.module"):
+            context.setattr(f"shellock_core.{module}.Path", PosixPath)
+        context.setattr(sys, "platform", "win32")
+        context.setattr(shutil, "which", which)
+        context.setattr(subprocess, "run", run)
+        context.setattr(os, "name", "nt")
+        act()
+    return installed, started
+
+
+def _introspect_python():
+    from shellock_core.modules.python.module import PythonModule
+
+    PythonModule().introspect(".")
+
+
+def _introspect_node():
+    from shellock_core.modules.node.module import NodeModule
+
+    Path("node_modules").mkdir(exist_ok=True)
+    NodeModule().introspect(".")
+
+
+def _windows_python():
+    from shellock_core.modules.python.module import _windows_python_warnings
+
+    _windows_python_warnings("3.12")
+
+
+def _hardware():
+    from shellock_core.core import context
+
+    context._detect_accelerators()
+    context._detect_cpu_model()
+
+
+def _uninstall():
+    from shellock_core import cli
+
+    cli.uninstall(yes=True, keep_data=True)
+
+
+@pytest.mark.parametrize("act,names", [
+    (_introspect_python, ["pyenv.exe"]),
+    (_introspect_node, ["node.exe", "npm.cmd"]),
+    (_windows_python, ["python.exe"]),
+    (_hardware, ["nvidia-smi.exe", "wmic.exe"]),
+    (_uninstall, ["pip.exe"]),
+], ids=["pyenv", "node-npm", "python", "nvidia-smi-wmic", "pip-uninstall"])
+def test_s2_no_program_is_taken_from_the_project(act, names, monkeypatch, tmp_path):
+    installed, started = on_simulated_windows(monkeypatch, tmp_path, names, act)
+    assert {os.path.basename(p) for p, _ in started} >= set(names), started
+    for program, env in started:
+        assert os.path.dirname(program) == str(installed), started
+        # and what the program itself starts is not looked for in the project
+        assert env and env.get("NoDefaultCurrentDirectoryInExePath") == "1", started
+
+
+def test_s2_lookups_without_a_run_leave_the_project_out(monkeypatch, tmp_path):
+    """Simulated. A program only the project has counts as not installed."""
+    from shellock_core.core import context
+
+    (Path.cwd() / "brew.exe").write_text("")
+    monkeypatch.setenv("PATH", os.pathsep.join([".", str(Path.cwd())]))
+    import shutil
+
+    monkeypatch.setattr(shutil, "which", lambda name, *a, **k: f"./{name}.exe")
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "name", "nt")
+        assert context._detect_package_managers() == []
+
+
+def test_s2_the_shell_that_runs_commands_is_named_in_full(monkeypatch):
+    """Simulated. Without COMSPEC, older Pythons look for cmd.exe here first."""
+    from shellock_core.core import dispatcher
+
+    monkeypatch.delenv("COMSPEC", raising=False)
+    monkeypatch.setenv("SystemRoot", "C:\\Windows")
+    asked = []
+
+    def popen(command, **kwargs):
+        asked.append(os.environ.get("COMSPEC"))
+        raise OSError("not run")
+
+    monkeypatch.setattr("subprocess.Popen", popen)
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "name", "nt")
+        dispatcher._run_command("x", ".", {})
+        os.environ.pop("COMSPEC", None)
+    assert asked and asked[0] and asked[0].endswith("cmd.exe") and "Windows" in asked[0]
+
+
+def test_s2_run_from_the_home_folder_still_finds_programs_under_it(monkeypatch, tmp_path):
+    """Simulated. Python and pyenv are often installed under the home folder."""
+    from shellock_core.core.programs import find_program
+
+    home = Path.cwd()
+    (home / "AppData").mkdir()
+    (home / "AppData" / "python.exe").write_text("")
+    (home / "python.exe").write_text("")  # still not one lying in the folder itself
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", os.pathsep.join([str(home), str(home / "AppData")]))
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "name", "nt")
+        assert find_program("python") == str(home / "AppData" / "python.exe")

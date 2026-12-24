@@ -14,13 +14,14 @@ import importlib.metadata
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import sysconfig
 from pathlib import Path
 from typing import Any
 
+from shellock_core.core import programs
+from shellock_core.core.programs import find_program
 from shellock_core.core.dispatcher import quote
 from shellock_core.module_base import ShellockModule
 from shellock_core.modules.python import packages
@@ -122,7 +123,7 @@ class PythonModule(ShellockModule):
             "venv_path": sys.prefix if sys.prefix != sys.base_prefix else None,
             "site_packages": sysconfig.get_path("purelib"),
             "installed_packages": {},
-            "pyenv_available": shutil.which("pyenv") is not None,
+            "pyenv_available": find_program("pyenv") is not None,
             "available_pythons": [],
         }
 
@@ -136,7 +137,7 @@ class PythonModule(ShellockModule):
         # Check for pyenv-managed Python versions
         if result["pyenv_available"]:
             try:
-                proc = subprocess.run(
+                proc = programs.run(
                     ["pyenv", "versions", "--bare"],
                     capture_output=True, text=True, timeout=5,
                 )
@@ -250,13 +251,13 @@ class PythonModule(ShellockModule):
                 "message": f"'python{runtime}' not found; using {found}.",
             })
         if runtime and os.name != "nt" and not found:
-            if shutil.which("pyenv"):
+            if find_program("pyenv"):
                 warnings.append({
                     "level": "caution",
                     "message": f"'python{runtime}' not found. Will install Python {runtime} via pyenv.",
                     "suggestion": f"pyenv install {runtime}",
                 })
-            elif shutil.which("uv"):
+            elif find_program("uv"):
                 warnings.append({
                     "level": "caution",
                     "message": f"'python{runtime}' not found. uv will download Python {runtime}.",
@@ -290,14 +291,14 @@ class PythonModule(ShellockModule):
         # The requested Python is missing: use pyenv or uv if the user has one.
         # Otherwise propose nothing; validate_spec says how to get it.
         if not is_windows and runtime and not found:
-            if shutil.which("pyenv"):
+            if find_program("pyenv"):
                 commands.append({
                     "command": f"pyenv install {runtime} --skip-existing",
                     "impact": "caution",
                     "description": f"Install Python {runtime} via pyenv",
                 })
                 venv_cmd = f"PYENV_VERSION={runtime} pyenv exec python -I -m venv {q_env_path}"
-            elif shutil.which("uv"):
+            elif find_program("uv"):
                 venv_cmd = f"uv venv --seed --python {runtime} {q_env_path}"
             else:
                 return []
@@ -404,7 +405,7 @@ class PythonModule(ShellockModule):
             # Find what IS available
             available = []
             for candidate in ["python3", "python3.9", "python3.10", "python3.11", "python3.12", "python3.13"]:
-                if shutil.which(candidate):
+                if find_program(candidate):
                     available.append(candidate)
             default_python = available[0] if available else "python3"
             return {
@@ -599,7 +600,7 @@ def _minor(runtime: str) -> str:
 def _installed_python(runtime: str) -> str | None:
     """The command for this version: the exact name, else major.minor."""
     for name in (f"python{runtime}", f"python{_minor(runtime)}"):
-        if shutil.which(name):
+        if find_program(name):
             return name
     return None
 
@@ -607,9 +608,9 @@ def _installed_python(runtime: str) -> str | None:
 def _windows_python_warnings(runtime: str | None) -> list[dict[str, Any]]:
     """On Windows the only command is ``python``: is it there, and which is it?"""
     version = None
-    if shutil.which("python"):
+    if find_program("python"):
         try:
-            proc = subprocess.run(["python", "--version"], capture_output=True,
+            proc = programs.run(["python", "--version"], capture_output=True,
                                   text=True, timeout=5)
             match = re.search(r"Python (\d+(\.\d+)*)", proc.stdout + proc.stderr)
             # The Microsoft Store placeholder is on PATH but fails
