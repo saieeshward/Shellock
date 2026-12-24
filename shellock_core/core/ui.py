@@ -249,7 +249,7 @@ def _sanitize_name(raw: str) -> str:
     s = raw.strip().lower()
     s = re.sub(r"[^a-z0-9._-]", "-", s)
     s = re.sub(r"-{2,}", "-", s)
-    return s.strip("-") or "shellock-env"
+    return s.strip("-.") or "shellock-env"  # "." or ".." would name a folder above
 
 
 def prompt_edit_spec(spec: EnvSpec) -> EnvSpec:

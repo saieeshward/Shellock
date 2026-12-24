@@ -302,3 +302,39 @@ def test_the_stored_fix_keeps_the_plain_command(monkeypatch, tmp_path):
     assert ran == [f"{env}/bin/pip install opencv-python"], out.output
     stored = registry.lookup_learned_fix(registry.fingerprint_error(error))
     assert stored["commands"] == ["pip install opencv-python"]
+
+
+@pytest.mark.parametrize("env_id", [".", "..", "-.-", "./", ". .", "..."])
+@pytest.mark.parametrize("source", ["ai", "--name"])
+def test_an_environment_name_cannot_be_the_environments_folder(env_id, source, monkeypatch):
+    envs = Path.home() / ".shellock" / "envs"
+    ai_writes(monkeypatch, packages=[{"name": "flask"}])
+    args = ["init", "web thing", "--dry-run"]
+    if source == "ai":
+        monkeypatch.setattr(
+            "shellock_core.core.llm.LLMClient.generate_spec",
+            lambda self, **kwargs: {"env_id": env_id, "module": "python",
+                                    "packages": [{"name": "flask"}]})
+    else:
+        args += ["--name", env_id]
+    out = CliRunner().invoke(app, args)
+    assert out.exit_code == 0, out.output
+    venv = planned_commands(out.output)[0].split(" -m venv ")[1]
+    assert Path(venv).parent == envs and Path(venv).name not in ("", ".", ".."), venv
+
+
+@pytest.mark.parametrize("typed", [".", ".."])
+def test_a_name_typed_in_edit_cannot_be_the_environments_folder(typed, monkeypatch):
+    from shellock_core.core import ui
+
+    assert ui._sanitize_name(typed) == "shellock-env"
+
+
+@pytest.mark.parametrize("reply", [".", "..", "./..", "-", ".hidden", "a."])
+def test_the_ai_name_generator_cannot_return_a_dot_name(reply, monkeypatch):
+    from shellock_core.core.llm import LLMClient
+    from shellock_core.core.schemas import ShelllockConfig
+
+    monkeypatch.setattr(LLMClient, "_call_llm", lambda self, prompt: reply)
+    llm = LLMClient(ShelllockConfig(), LLMTier.LOCAL)
+    assert llm.generate_env_name("x", []) is None

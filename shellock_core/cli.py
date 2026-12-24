@@ -50,7 +50,7 @@ def _sanitize_env_id(raw: str) -> str:
     sanitized = raw.strip().lower()
     sanitized = re.sub(r"[^a-z0-9._-]", "-", sanitized)  # replace non-safe chars
     sanitized = re.sub(r"-{2,}", "-", sanitized)          # collapse multiple hyphens
-    sanitized = sanitized.strip("-")                       # no leading/trailing hyphens
+    sanitized = sanitized.strip("-.")  # "." or ".." would name a folder above
     return sanitized or "shellock-env"
 
 
