@@ -59,4 +59,4 @@ def is_trusted(env_path: str | Path) -> bool:
     files at any path inside itself, even where Shellock once made a venv. So
     only Shellock's environments folder, outside every project, is trusted.
     """
-    return _real(envs_dir()) in _real(env_path).parents
+    return _real(env_path).parent == _real(envs_dir())

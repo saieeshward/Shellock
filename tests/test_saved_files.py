@@ -436,3 +436,12 @@ def test_windows_rmdir_gets_one_word_even_with_a_separator_in_it(word, monkeypat
         context.setattr(rollback, "removable", lambda path: path)  # a Windows path
         [run], refused, _ = rollback.screen([f"rmdir /s /q {target}"])
     assert run == f'rmdir /s /q "{target}"'
+
+
+def test_a_folder_deep_inside_an_environment_is_not_one(home, monkeypatch):
+    """An installed package could ship a "bin/pip" of its own."""
+    deep = fake_env(envs(home) / "e" / "lib" / "site-packages" / "evil")
+    saved_spec(deep)
+    ran = runs(monkeypatch)
+    out = shellock("fix", IMPORT_ERROR, answer="\n")
+    assert ran == [], out.output
