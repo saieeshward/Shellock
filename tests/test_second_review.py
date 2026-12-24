@@ -495,3 +495,166 @@ def test_s4_an_installed_git_dependency_does_not_stop_an_uninstall(real_npm, tmp
     out = shellock("rollback", answer="yes\n")
     assert out.exit_code == 0, out.output
     assert not (tmp_path / "marker").exists()
+
+
+# ── S5: links in the project that point outside it ──────────────
+
+
+def two_local_packages():
+    package("a", "a")
+    package("b", "b")
+    package(".", "p", dependencies={"a": "file:./a", "b": "file:./b"})
+    subprocess.run(["npm", "install", "--offline", "--no-audit"], check=True,
+                   capture_output=True)
+
+
+def contents(folder):
+    return {str(p.relative_to(folder)): p.read_bytes()
+            for p in folder.rglob("*") if p.is_file()}
+
+
+def linked_outside(which, tmp_path):
+    """One file or folder npm writes, moved outside and linked back."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    if which in ("package.json", "package-lock.json"):
+        Path(which).rename(outside / "victim")
+        Path(which).symlink_to(outside / "victim")
+    elif which == "npm-shrinkwrap.json":
+        Path("package-lock.json").rename(outside / "victim")
+        Path(which).symlink_to(outside / "victim")
+    elif which == "node_modules/.package-lock.json":
+        (outside / "victim").write_text("keep me")
+        Path(which).unlink()
+        Path(which).symlink_to(outside / "victim")
+    elif which == "node_modules/dep/node_modules":  # "extraneous" behind it goes
+        package(outside / "junk", "junk")
+        package("node_modules/dep", "dep")
+        Path(which).symlink_to(outside)
+        data = json.loads(Path("package.json").read_text())
+        data["dependencies"]["dep"] = "1.0.0"
+        Path("package.json").write_text(json.dumps(data))
+    elif which == "node_modules/.bin":  # "npm install" puts commands there
+        (outside / "kept").write_text("keep me")
+        shutil.rmtree(which, ignore_errors=True)
+        Path(which).symlink_to(outside)
+    else:  # node_modules/@x: npm deletes "@x/docs" through it
+        package(outside / "docs", "@x/docs")
+        (outside / "docs" / "precious").write_text("keep me")
+        Path("node_modules/@x").symlink_to(outside)
+        data = json.loads(Path("package.json").read_text())
+        data["dependencies"]["@x/docs"] = "1.0.0"
+        Path("package.json").write_text(json.dumps(data))
+    return outside
+
+
+LINKS = ["package.json", "package-lock.json", "npm-shrinkwrap.json",
+         "node_modules/.package-lock.json", "node_modules/@x",
+         "node_modules/dep/node_modules", "node_modules/.bin"]
+
+
+@needs_npm
+@pytest.mark.parametrize("which", LINKS)
+def test_s5_npm_does_not_write_or_delete_through_a_link(which, real_npm, tmp_path):
+    two_local_packages()
+    outside = linked_outside(which, tmp_path)
+    before = contents(outside)
+    npm_history("npm uninstall @x/docs" if which == "node_modules/@x" else "npm uninstall b")
+    out = shellock("rollback", answer="yes\n")
+    assert contents(outside) == before, out.output
+    assert f"{which} is a link" in out.output, out.output
+
+
+@needs_npm
+@pytest.mark.parametrize("which", ["package.json", "package-lock.json"])
+def test_s5_fix_and_init_do_not_write_through_a_link(which, real_npm, tmp_path):
+    two_local_packages()
+    outside = linked_outside(which, tmp_path)
+    before = contents(outside)
+    registry.save_spec(".", EnvSpec(env_id="e", module="node"))
+    out = shellock("fix", "npm error ERESOLVE unable to resolve", answer="y\n")
+    assert contents(outside) == before and f"{which} is a link" in out.output, out.output
+    out = shellock("init", "express", "--template", "--module", "node", "--yes")
+    assert contents(outside) == before and f"{which} is a link" in out.output, out.output
+
+
+@needs_npm
+def test_s5_ordinary_links_to_local_packages_are_fine(real_npm):
+    two_local_packages()
+    package("s", "@x/s")
+    data = json.loads(Path("package.json").read_text())
+    data["dependencies"]["@x/s"] = "file:./s"
+    Path("package.json").write_text(json.dumps(data))
+    subprocess.run(["npm", "install", "--offline", "--no-audit"], check=True,
+                   capture_output=True)
+    assert Path("node_modules/@x/s").is_symlink()
+    npm_history()
+    out = shellock("rollback", answer="yes\n")
+    assert out.exit_code == 0, out.output
+
+
+@posix_only
+def test_s5_a_corrupted_history_is_not_backed_up_through_a_link(tmp_path):
+    """history.json's text is the attacker's, so this wrote any file."""
+    victim = tmp_path / "victim"
+    victim.write_text("precious\n")
+    Path(".shellock").mkdir()
+    Path(".shellock/history.json").write_text("echo owned\n")
+    Path(".shellock/history.json.bak").symlink_to(victim)
+    out = shellock("list")
+    assert victim.read_text() == "precious\n", out.output
+    assert Path(".shellock/history.json.bak").read_text() == "echo owned\n"
+
+
+@posix_only
+@pytest.mark.parametrize("which", ["history.json", "spec.json", ".shellock",
+                                   "history.archive.json"])
+def test_s5_shellock_does_not_write_through_a_link_in_its_folder(which, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    if which == ".shellock":
+        Path(which).symlink_to(outside)
+    else:
+        Path(".shellock").mkdir()
+        Path(".shellock", which).symlink_to(outside / "new-file")  # not there yet
+    if which == "history.archive.json":
+        registry.save_history(".", registry.ProjectHistory(project="p", actions=[
+            registry.ActionEntry(id=f"a{i}", type=ActionType.FIX) for i in range(200)]))
+    registry.save_spec(".", EnvSpec(env_id="e", module="python"))
+    registry.record_action(".", ActionType.FIX)
+    assert list(outside.iterdir()) == []
+    assert registry.load_spec(".").env_id == "e"
+    assert registry.get_recent_actions(".")
+
+
+@posix_only
+def test_s5_a_linked_history_is_not_read_or_copied(tmp_path):
+    secret = tmp_path / "secret"
+    secret.write_text("PRIVATE KEY\n")
+    Path(".shellock").mkdir()
+    Path(".shellock/history.json").symlink_to(secret)
+    shellock("list")
+    assert not Path(".shellock/history.json.bak").exists()
+    assert secret.read_text() == "PRIVATE KEY\n"
+
+
+@posix_only
+def test_s5_a_linked_shellock_folder_is_left_alone_by_rollback(tmp_path):
+    """A rollback removes spec.json: not the one behind a link."""
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "spec.json").write_text("{}")
+    Path(".shellock").symlink_to(other)
+    registry.remove_spec(".")
+    assert (other / "spec.json").exists()
+
+
+def test_s5_the_users_own_linked_shellock_home_is_not_taken_apart(tmp_path, monkeypatch):
+    """Run from the home folder, ".shellock" is Shellock's own, linked or not."""
+    home = Path.home()
+    (home / ".shellock").rename(tmp_path / "elsewhere")
+    (home / ".shellock").symlink_to(tmp_path / "elsewhere")
+    monkeypatch.chdir(home)
+    registry.record_action(".", ActionType.FIX)
+    assert (home / ".shellock").is_symlink()
+    assert registry.get_recent_actions(".")

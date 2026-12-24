@@ -68,6 +68,51 @@ def is_trusted(env_path: str | Path) -> bool:
     return real is not None and real.parent == _real(envs_dir())
 
 
+_NPM_FILES = ("package.json", "package-lock.json", "npm-shrinkwrap.json",
+              "node_modules/.package-lock.json")
+
+
+def linked_npm_path(project: str = ".") -> str | None:
+    """A link in *project* that npm would write or delete through, if any.
+
+    A linked package is fine, npm replaces or removes the link itself, and so
+    is a linked top "node_modules". Below that, npm 10 follows a linked "@scope",
+    "node_modules" or ".bin" folder and changes what is at the other end.
+    """
+    def inside(modules: str, shown: str) -> str | None:
+        try:
+            entries = list(os.scandir(modules))
+        except OSError:
+            return None
+        for entry in entries:
+            name = f"{shown}/{entry.name}"
+            if entry.name.startswith("@") or entry.name == ".bin":
+                if entry.is_symlink():
+                    return name
+                found = inside(entry.path, name) if entry.name != ".bin" else None
+            elif entry.name.startswith(".") or entry.is_symlink() or not entry.is_dir():
+                continue
+            else:
+                nested = os.path.join(entry.path, "node_modules")
+                if os.path.islink(nested):
+                    return f"{name}/node_modules"
+                found = inside(nested, f"{name}/node_modules")
+            if found:
+                return found
+        return None
+
+    for name in _NPM_FILES:
+        if os.path.islink(os.path.join(project, name)):
+            return name
+    modules = os.path.join(project, "node_modules")
+    return None if os.path.islink(modules) else inside(modules, "node_modules")
+
+
+def linked_note(path: str) -> str:
+    return (f"{path} is a link, and npm would change what it leads to. "
+            "Replace the link with a real file or folder first.")
+
+
 # Which project an environment was made for. Kept inside the environment, where
 # a project's saved files cannot write.
 _OWNER = "shellock.project"

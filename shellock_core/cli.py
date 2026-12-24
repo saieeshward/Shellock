@@ -151,7 +151,7 @@ def init(
 ) -> None:
     """Create a new environment from a natural-language description."""
     from shellock_core.core import adaptive, context, dispatcher, registry, ui
-    from shellock_core.core.environments import note_project
+    from shellock_core.core.environments import linked_note, linked_npm_path, note_project
     from shellock_core.core.llm import LLMClient
     from shellock_core.core.module_loader import detect_modules, get_module
     from shellock_core.core.programs import find_program
@@ -469,6 +469,10 @@ def init(
 
     to_run = [cmd for cmd in validated if cmd.impact != Impact.BLOCKED]
 
+    if _runs_node_manager([cmd.command for cmd in to_run]) and (link := linked_npm_path(cwd)):
+        ui.show_error(f"Nothing was run. {linked_note(link)}")
+        raise typer.Exit(1)
+
     # Conflict pre-detection dry run (pip check / npm ls)
     if not dry_run and spec.packages:
         conflicts = _check_conflicts(spec, active_module)
@@ -619,6 +623,13 @@ def _env_commands(commands: list[str], spec: "EnvSpec | None", module_name: str)
     return [in_environment(c) for c in commands]
 
 
+_NODE_MANAGERS = ("npm", "yarn", "pnpm")
+
+
+def _runs_node_manager(commands: list[str]) -> bool:
+    return any(c.split(maxsplit=1)[0] in _NODE_MANAGERS for c in commands if c.strip())
+
+
 def _venv_over(commands: list[str]) -> str | None:
     """What one of these would make an environment in, if something is there.
 
@@ -644,7 +655,13 @@ def fix(
 ) -> None:
     """Diagnose and fix environment errors using the adaptive loop."""
     from shellock_core.core import adaptive, context, dispatcher, registry, ui
-    from shellock_core.core.environments import is_trusted, made_for, real_env
+    from shellock_core.core.environments import (
+        is_trusted,
+        linked_note,
+        linked_npm_path,
+        made_for,
+        real_env,
+    )
     from shellock_core.core.llm import LLMClient
     from shellock_core.core.module_loader import get_module
     from shellock_core.core.programs import find_program
@@ -801,6 +818,11 @@ def fix(
     # Show diagnosis and ask to apply
     proposed = (diagnosis.fix or {}).get("commands") or []
     runnable = _env_commands(proposed, spec, module_name) if proposed else None
+    link = linked_npm_path(cwd) if _runs_node_manager(runnable or []) else None
+    if link:
+        ui.show_info(str(diagnosis.fix.get("reasoning") or ""))
+        ui.show_warning(linked_note(link))
+        raise typer.Exit(1)
     taken = _venv_over(runnable or [])
     if taken:
         ui.show_info(str(diagnosis.fix.get("reasoning") or ""))
@@ -1118,9 +1140,7 @@ def rollback(
             registry.save_spec(cwd, previous_spec)
             ui.show_info(f"Restored spec to state before '{target.id}'.")
         else:
-            spec_file = Path(cwd) / ".shellock" / "spec.json"
-            if spec_file.exists():
-                spec_file.unlink()
+            registry.remove_spec(cwd)
             ui.show_info("No prior spec found; spec.json removed.")
 
         # Decrement preference weights for tools in the rolled-back INIT action

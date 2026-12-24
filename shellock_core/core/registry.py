@@ -59,8 +59,40 @@ def ensure_shellock_home() -> Path:
 def ensure_project_dir(project_path: str) -> Path:
     """Create <project>/.shellock/ if it doesn't exist."""
     shellock_dir = Path(project_path) / ".shellock"
+    if shellock_dir.is_symlink() and not _is_shellock_home(shellock_dir):
+        _drop_link(shellock_dir)
     shellock_dir.mkdir(parents=True, exist_ok=True)
     return shellock_dir
+
+
+# A downloaded project can ship links in .shellock that lead anywhere. They are
+# never read or written through.
+
+
+def _is_shellock_home(folder: Path) -> bool:
+    """Run from the home folder, a project's .shellock is Shellock's own."""
+    return (folder.name == SHELLOCK_HOME.name
+            and folder.parent.resolve() == SHELLOCK_HOME.parent.resolve())
+
+
+def _linked(path: Path) -> bool:
+    """Is this file of a project's .shellock a link, or behind one?"""
+    if _is_shellock_home(path.parent):
+        return False
+    return path.parent.is_symlink() or path.is_symlink()
+
+
+def _drop_link(path: Path) -> None:
+    logger.warning("%s is a link, so it was not followed; replacing it", path)
+    path.unlink()
+
+
+def _project_file(project_path: str, name: str) -> Path:
+    """Where to write a file of the project's .shellock: never through a link."""
+    path = ensure_project_dir(project_path) / name
+    if path.is_symlink() and not _is_shellock_home(path.parent):
+        _drop_link(path)
+    return path
 
 
 # ── Profile ─────────────────────────────────────────────────────
@@ -114,7 +146,7 @@ def save_config(config: ShelllockConfig) -> None:
 def load_history(project_path: str) -> ProjectHistory:
     """Load the project's action history."""
     history_file = Path(project_path) / ".shellock" / "history.json"
-    if history_file.exists():
+    if history_file.exists() and not _linked(history_file):
         try:
             data = json.loads(history_file.read_text())
             return ProjectHistory.model_validate(data)
@@ -126,8 +158,7 @@ def load_history(project_path: str) -> ProjectHistory:
 
 def save_history(project_path: str, history: ProjectHistory) -> None:
     """Save the project's action history with file locking."""
-    shellock_dir = ensure_project_dir(project_path)
-    history_file = shellock_dir / "history.json"
+    history_file = _project_file(project_path, "history.json")
     _write_json(history_file, history.model_dump(mode="json"))
 
 
@@ -213,18 +244,25 @@ def check_cascading_error(
 
 def save_spec(project_path: str, spec: EnvSpec) -> None:
     """Save the active environment spec."""
-    shellock_dir = ensure_project_dir(project_path)
-    spec_file = shellock_dir / "spec.json"
+    spec_file = _project_file(project_path, "spec.json")
     _write_json(spec_file, spec.model_dump(mode="json"))
 
 
 def load_spec(project_path: str) -> EnvSpec | None:
     """Load the active environment spec, if any."""
     spec_file = Path(project_path) / ".shellock" / "spec.json"
-    if spec_file.exists():
+    if spec_file.exists() and not _linked(spec_file):
         data = json.loads(spec_file.read_text())
         return EnvSpec.model_validate(data)
     return None
+
+
+def remove_spec(project_path: str) -> None:
+    """Remove the saved spec; never one behind a linked .shellock."""
+    spec_file = Path(project_path) / ".shellock" / "spec.json"
+    behind_link = spec_file.parent.is_symlink() and not _is_shellock_home(spec_file.parent)
+    if not behind_link:
+        spec_file.unlink(missing_ok=True)
 
 
 # ── Learned fixes (cross-project knowledge base) ───────────────
@@ -495,6 +533,8 @@ def _backup_corrupted(path: Path) -> None:
     bak = path.with_suffix(path.suffix + ".bak")
     try:
         import shutil
+        if bak.is_symlink():  # copy2 would write what it copies wherever it leads
+            bak.unlink()
         shutil.copy2(path, bak)
         path.unlink()
         logger.info("Backed up corrupted %s to %s", path.name, bak.name)
@@ -532,13 +572,13 @@ def _compact_history(project_path: str, history: ProjectHistory) -> None:
 
     # Load existing archive
     archive = []
-    if archive_path.exists():
+    if archive_path.exists() and not _linked(archive_path):
         archive = json.loads(archive_path.read_text())
 
     # Move old entries to archive
     to_archive = history.actions[:-100]
     archive.extend([a.model_dump(mode="json") for a in to_archive])
-    _write_json(archive_path, archive)
+    _write_json(_project_file(project_path, "history.archive.json"), archive)
 
     # Keep only recent entries
     history.actions = history.actions[-100:]

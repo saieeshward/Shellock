@@ -13,7 +13,14 @@ import shlex
 from pathlib import Path
 
 from shellock_core.core.dispatcher import join
-from shellock_core.core.environments import is_trusted, made_for, real_env, removable
+from shellock_core.core.environments import (
+    is_trusted,
+    linked_note,
+    linked_npm_path,
+    made_for,
+    real_env,
+    removable,
+)
 from shellock_core.core.programs import find_program
 from shellock_core.modules.python import packages
 
@@ -142,6 +149,8 @@ def _screen(command: str) -> tuple[str | None, str, str]:
     if words[:2] == ["npm", "uninstall"]:
         if not words[2:] or not all(_npm_package(w) for w in words[2:]):
             return None, unknown, ""
+        if link := linked_npm_path():
+            return None, linked_note(link), ""
         call = _npm_uninstall(words[2:])
         if call is None:
             return None, "npm was not found outside this project folder.", ""
