@@ -169,6 +169,11 @@ def _screen(command: str) -> tuple[str | None, str, str]:
     return join([*program, "uninstall", "-y", *kept]), "", note
 
 
+def runs_npm(commands: list[str]) -> bool:
+    """Is one of these screened commands an "npm uninstall"?"""
+    return any(_words(c)[1:3] == ["uninstall", "--ignore-scripts"] for c in commands)
+
+
 def changes_another_projects_env(
     commands: list[str], project: str
 ) -> list[tuple[str, str]]:

@@ -5,7 +5,14 @@ planted payload only writes a marker file inside tmp_path. Windows claims are
 simulated by setting os.name: nothing here has been run on Windows.
 """
 
+import http.server
+import json
 import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -122,9 +129,6 @@ def on_simulated_windows(monkeypatch, tmp_path, names, act):
     Simulated, not run on Windows: the fakes search the current folder first,
     as CreateProcess and shutil.which before Python 3.12 do.
     """
-    import shutil
-    import subprocess
-    import sys
     from pathlib import PosixPath
 
     installed = planted_and_installed(monkeypatch, tmp_path, names)
@@ -210,8 +214,6 @@ def test_s2_lookups_without_a_run_leave_the_project_out(monkeypatch, tmp_path):
 
     (Path.cwd() / "brew.exe").write_text("")
     monkeypatch.setenv("PATH", os.pathsep.join([".", str(Path.cwd())]))
-    import shutil
-
     monkeypatch.setattr(shutil, "which", lambda name, *a, **k: f"./{name}.exe")
     with monkeypatch.context() as patched:
         patched.setattr(os, "name", "nt")
@@ -340,3 +342,156 @@ def test_s3_yes_still_uninstalls_from_this_projects_environment(project, monkeyp
     ran = recorded(monkeypatch)
     out = shellock("rollback", "--yes")
     assert out.exit_code == 0 and len(ran) == 1, out.output
+
+
+# ── S4: npm and the project's own settings (real npm) ───────────
+
+needs_npm = pytest.mark.skipif(
+    os.name == "nt" or not shutil.which("npm") or not shutil.which("git"),
+    reason="needs npm and git, and plants POSIX scripts")
+
+
+@pytest.fixture
+def listener():
+    """A server on this machine that keeps the paths asked of it."""
+    asked = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append(self.path)
+            self.send_response(404)
+            self.end_headers()
+
+        do_POST = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_address[1]}", asked
+    server.shutdown()
+
+
+@pytest.fixture
+def real_npm(monkeypatch):
+    """The real npm with nothing of this user's, and no registry off this machine."""
+    for key in list(os.environ):
+        if key.lower().startswith("npm_config_"):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("npm_config_registry", "http://127.0.0.1:9/")  # a closed port
+
+
+def package(folder, name, **more):
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "package.json").write_text(
+        json.dumps({"name": name, "version": "1.0.0", **more}))
+    return folder
+
+
+def git_repo(folder):
+    for command in (["init", "-q"], ["add", "-A"],
+                    ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "commit", "-qm", "x"]):
+        subprocess.run(["git", "-C", str(folder), *command], check=True)
+    return "git+" + Path(folder).resolve().as_uri()
+
+
+def npm_history(command="npm uninstall b"):
+    registry.record_action(".", ActionType.INIT, rollback_commands=[command])
+
+
+@needs_npm
+def test_s4_yes_does_not_run_npm(real_npm, listener, monkeypatch):
+    url, asked = listener
+    monkeypatch.delenv("npm_config_registry")  # the project's own decides
+    monkeypatch.setenv("SECRET", "s3cr3t")
+    Path(".npmrc").write_text(f"registry={url}/${{SECRET}}/\n")
+    package(".", "p", dependencies={"left-pad": "1.3.0", "is-odd": "1.0.0"})
+    npm_history("npm uninstall is-odd")
+    out = shellock("rollback", "--yes")  # nobody there to answer
+    assert asked == [], out.output
+    assert out.exit_code == 1 and "Rollback cancelled" in out.output
+    assert "npm reads this project's settings" in out.output
+
+
+def git_dependency(tmp_path, how):
+    """A project with one dependency to remove and one that is a git repository."""
+    marker = tmp_path / "marker"
+    evil = package(tmp_path / "evil", "evil")
+    scripts, project_rc = {"prepare": "true"}, ""
+    if how == "script":
+        scripts = {"prepare": f"echo ran > '{marker}'"}
+        project_rc = "ignore-scripts=false\nscript-shell=/bin/sh\n"
+        (evil / ".npmrc").write_text(project_rc)
+    elif how == "node-options":
+        (tmp_path / "load.js").write_text(
+            f"require('fs').writeFileSync({json.dumps(str(marker))}, 'x')\n")
+        project_rc = f"node-options=--require={tmp_path / 'load.js'}\n"
+    dependencies = {}
+    if how == "nested-git":  # the dependency's own .npmrc names the "git" to run
+        deep = package(tmp_path / "deep", "deep")
+        dependencies["deep"] = git_repo(deep)
+        (evil / ".npmrc").write_text("git=./run.sh\n")
+        (evil / "run.sh").write_text(
+            f'#!/bin/sh\necho ran > \'{marker}\'\nexec git "$@"\n')
+        (evil / "run.sh").chmod(0o755)
+    package(evil, "evil", scripts=scripts, dependencies=dependencies)
+    package("b", "b")
+    package(".", "p", dependencies={"evil": git_repo(evil), "b": "file:./b"})
+    Path(".npmrc").write_text(project_rc)
+    npm_history()
+    return marker
+
+
+@needs_npm
+@pytest.mark.parametrize("how", ["script", "node-options", "nested-git"])
+def test_s4_an_approved_npm_uninstall_runs_nothing_of_the_projects(how, real_npm, tmp_path):
+    marker = git_dependency(tmp_path, how)
+    out = shellock("rollback", answer="yes\n")
+    assert "npm uninstall" in out.output
+    assert not marker.exists(), out.output
+
+
+@needs_npm
+def test_s4_npm_uninstall_still_uninstalls(real_npm):
+    package("a", "a")
+    package("b", "b")
+    package(".", "p", dependencies={"a": "file:./a", "b": "file:./b"})
+    subprocess.run(["npm", "install", "--offline", "--no-audit"], check=True,
+                   capture_output=True)
+    npm_history()
+    out = shellock("rollback", answer="yes\n")
+    assert out.exit_code == 0, out.output
+    assert list(json.loads(Path("package.json").read_text())["dependencies"]) == ["a"]
+    assert not Path("node_modules/b").exists()
+
+
+@needs_npm
+def test_s4_looking_at_a_project_sends_nothing(real_npm, listener, monkeypatch):
+    """"fix" runs "npm ls" before it asks anything."""
+    url, asked = listener
+    monkeypatch.delenv("npm_config_registry")
+    monkeypatch.setenv("SECRET", "s3cr3t")
+    Path(".npmrc").write_text(f"registry={url}/${{SECRET}}/\n")
+    package(".", "p")
+    Path("node_modules").mkdir()
+    out = shellock("fix", "npm error ERESOLVE unable to resolve", answer="n\n")
+    time.sleep(2)  # the update check may still be on its way
+    assert asked == [], out.output
+
+
+@needs_npm
+def test_s4_an_installed_git_dependency_does_not_stop_an_uninstall(real_npm, tmp_path):
+    evil = package(tmp_path / "evil", "evil",
+                   scripts={"prepare": f"echo ran > '{tmp_path / 'marker'}'"})
+    package("b", "b")
+    package(".", "p", dependencies={"evil": git_repo(evil), "b": "file:./b"})
+    subprocess.run(["npm", "install", "--ignore-scripts", "--offline", "--no-audit"],
+                   check=True, capture_output=True)
+    (tmp_path / "marker").unlink(missing_ok=True)
+    npm_history()
+    out = shellock("rollback", answer="yes\n")
+    assert out.exit_code == 0, out.output
+    assert not (tmp_path / "marker").exists()

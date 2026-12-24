@@ -23,6 +23,7 @@ import subprocess
 from dataclasses import dataclass, field
 from typing import Any
 
+from shellock_core.core.programs import find_program
 from shellock_core.core.schemas import Command, Impact
 
 logger = logging.getLogger(__name__)
@@ -229,7 +230,7 @@ def execute_rollback_commands(
     if one fails, to maximise the chance of a clean undo.
     """
     result = DispatchResult()
-    env = os.environ.copy()
+    env = _npm_rollback_env(os.environ.copy())
     total = len(commands)
 
     for step, cmd_str in enumerate(commands, 1):
@@ -252,6 +253,28 @@ def execute_rollback_commands(
             _show_step_result(True, cmd_str)
 
     return result
+
+
+def _npm_rollback_env(env: dict[str, str]) -> dict[str, str]:
+    """*env* with settings that no .npmrc in a project can change.
+
+    "npm uninstall" also fetches dependencies that are not installed. npm 10
+    runs a git dependency's "prepare" despite --ignore-scripts, and installs it
+    with a second npm which reads that repository's own .npmrc.
+    """
+    git = "git" if os.name != "nt" else find_program("git") or os.devnull
+    settings = {
+        "ignore_scripts": "true",
+        "script_shell": os.devnull,  # a script that is tried anyway cannot start
+        "node_options": env.get("NODE_OPTIONS") or " ",  # empty would be ignored
+        "git": git,
+        "global": "false",
+        "location": "project",
+        "update_notifier": "false",
+    }
+    ours = {f"npm_config_{name}": value for name, value in settings.items()}
+    kept = {k: v for k, v in env.items() if k.lower().replace("-", "_") not in ours}
+    return {**kept, **ours}
 
 
 def _run_command(

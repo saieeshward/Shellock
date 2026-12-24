@@ -42,6 +42,9 @@ def find_program(name: str) -> str | None:
 def child_env(env: dict[str, str] | None = None) -> dict[str, str]:
     """The environment for a program Shellock starts."""
     env = dict(os.environ if env is None else env)
+    # npm's update check asks the registry a project's .npmrc names, and puts
+    # the environment variables written in that address into the request
+    env["npm_config_update_notifier"] = "false"
     if os.name == "nt":
         env["NoDefaultCurrentDirectoryInExePath"] = "1"
     return env

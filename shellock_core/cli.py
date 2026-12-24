@@ -1031,7 +1031,7 @@ def rollback(
 ) -> None:
     """Undo a previous action by executing its stored rollback commands."""
     from shellock_core.core import dispatcher, registry, ui
-    from shellock_core.core.rollback import changes_another_projects_env, screen
+    from shellock_core.core.rollback import changes_another_projects_env, runs_npm, screen
     from shellock_core.core.schemas import ActionType, EnvSpec
 
     _check_onboarding()
@@ -1076,8 +1076,17 @@ def rollback(
     notes += [f"{env} was not made for this project, so --yes does not {verb} it."
               for env, verb in others if yes]
 
+    npm = runs_npm(commands)
+    if npm:
+        notes.append(
+            "npm reads this project's settings (.npmrc, package.json): it can fetch "
+            "from servers they name and send them your environment variables. Check "
+            "them if you did not write them."
+            + (" --yes does not run npm." if yes else "")
+        )
+
     # Confirmation gate (--yes skips the question, not the list)
-    ask = not yes or bool(others)
+    ask = not yes or bool(others) or npm
     confirmed = ui.show_rollback_plan(
         target.id, target.type.value, commands, refused, ask=ask, notes=notes)
     if not commands:
