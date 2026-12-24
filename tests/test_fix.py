@@ -180,9 +180,13 @@ def test_enter_means_no_for_an_unlisted_npm_name(monkeypatch, tmp_path):
     assert ran == []
 
 
-def test_enter_still_means_yes_for_a_listed_npm_name(monkeypatch, tmp_path):
+def test_enter_means_no_even_for_a_listed_npm_name(monkeypatch, tmp_path):
+    """npm install runs scripts of the project's packages, whatever is added."""
     _, ran = environment(monkeypatch, tmp_path, module="node")
     out = fix("Error: Cannot find module 'express'", "\n")
+    assert ran == [] and "default no" in out.output, out.output
+    assert "not on Shellock's list" not in out.output
+    out = fix("Error: Cannot find module 'express'", "y\n")
     assert ran == ["npm install express"], out.output
 
 

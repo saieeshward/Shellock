@@ -843,6 +843,13 @@ def fix(
     own = trusted and made_for(spec.env_path, cwd)
     if runnable is not None:
         view = {**diagnosis.fix, "commands": runnable}
+        if _runs_node_manager(runnable):
+            view["unverified"] = True
+            view["reasoning"] = (
+                f"{view.get('reasoning') or ''} This runs this project's own scripts "
+                "and those of its packages, and obeys its settings (.npmrc and the "
+                "like): say yes only if you trust this project."
+            ).strip()
         if env_pip_used and not own:
             view["unverified"] = True  # the default answer becomes no
             why = (

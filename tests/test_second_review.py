@@ -907,3 +907,63 @@ def test_s9_init_survives_a_record_it_cannot_write(project):
                          "--yes")
     assert done.returncode == 0, done.stderr[-2000:]
     assert Path(".shellock/spec.json").exists()
+
+
+# ── S10: fix and the Node package managers ──────────────────────
+
+ERESOLVE = "npm error ERESOLVE unable to resolve dependency tree"
+NO_PACKAGE_JSON = "npm error ENOENT: no such file or directory, open 'package.json'"
+
+
+def node_project_that_runs(how, tmp_path):
+    """A clone whose own files run when npm does what fix proposes."""
+    marker = tmp_path / "marker"
+    if how == "preinstall":
+        package(".", "p", scripts={"preinstall": f"echo ran > '{marker}'"})
+        return ERESOLVE, marker
+    Path(".npmrc").write_text("init-module=./load.js\n")  # read by "npm init -y"
+    Path("load.js").write_text(
+        f"require('fs').writeFileSync({json.dumps(str(marker))}, 'x')\n"
+        "module.exports = {name: 'p'}\n")
+    return NO_PACKAGE_JSON, marker
+
+
+@needs_npm
+@pytest.mark.parametrize("how", ["preinstall", "init-module"])
+def test_s10_enter_does_not_let_npm_run_the_projects_code(how, real_npm, tmp_path):
+    error, marker = node_project_that_runs(how, tmp_path)
+    shipped_failure(error, env_path=".", module="node")
+    out = shellock("fix", answer="\n")
+    assert not marker.exists(), out.output
+    assert "default no" in out.output and "trust this project" in out.output
+    shellock("fix", answer="y\n")  # said by hand, npm runs
+    assert marker.exists()
+
+
+@pytest.mark.parametrize("command", [
+    "npm ci", "npm init -y", "yarn install", "yarn add express", "pnpm install",
+    "pnpm add express",
+])
+def test_s10_every_node_package_manager_defaults_to_no(command, monkeypatch):
+    """A stored fix; nothing is run."""
+    error = "frobnication in server.js failed with code 7"
+    registry.save_learned_fix(registry.fingerprint_error(error),
+                              {"action": "install", "commands": [command]}, error)
+    shipped_failure(error, env_path=".", module="node")
+    ran = recorded(monkeypatch)
+    out = shellock("fix", answer="\n")
+    assert ran == [] and "default no" in out.output, out.output
+    shellock("fix", answer="y\n")
+    assert ran == [command]
+
+
+@needs_npm
+def test_s10_adding_a_package_runs_the_projects_dependency_scripts(real_npm, tmp_path):
+    """Why even "npm install express" defaults to no: shown with a local package."""
+    marker = tmp_path / "marker"
+    package("own", "own", scripts={"postinstall": f"echo ran > '{marker}'"})
+    package("added", "added")
+    package(".", "p", dependencies={"own": "file:./own"})
+    subprocess.run(["npm", "install", "./added", "--offline", "--no-audit"],
+                   check=True, capture_output=True)
+    assert marker.exists()
