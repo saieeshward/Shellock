@@ -53,8 +53,9 @@ def test_refusal_explains_and_does_not_ask():
 
 
 def test_pattern_text_is_shown():
-    out = fix("error: externally-managed-environment\nUnrelated")
-    assert "externally managed" in out.output
+    # Nothing but errors.json knows this one
+    out = fix("fatal error: Python.h: No such file or directory")
+    assert "Python headers (Python.h) are missing" in out.output, out.output
 
 
 def test_inside_an_environment_uses_its_pip(monkeypatch, tmp_path):
@@ -139,7 +140,9 @@ def test_init_stops_when_node_is_missing(monkeypatch):
     monkeypatch.setattr("shutil.which", lambda name: None)
     out = CliRunner().invoke(app, ["init", "express api", "--template", "--yes"])
     assert out.exit_code == 1, out.output
-    assert "not installed" in out.output
+    assert isinstance(out.exception, SystemExit), out.exception  # not a crash
+    assert "Node.js is not installed" in out.output
+    assert "Nothing was run" in out.output
 
 
 def a_real_package(monkeypatch):
