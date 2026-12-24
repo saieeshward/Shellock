@@ -18,7 +18,15 @@ from pathlib import Path
 from typing import Any
 
 from shellock_core.module_base import ShellockModule
-from shellock_core.modules.python.packages import _NPM_NAME, COMMON_LOCAL_NAMES, NODE_BUILTINS, is_local
+from shellock_core.modules.python.packages import (
+    _NPM_NAME,
+    COMMON_LOCAL_NAMES,
+    NODE_BUILTINS,
+    NPM_WORDS,
+    is_known,
+    is_local,
+    unverified_note,
+)
 
 _NEEDED_TO_RUN = {
     "react": ["react-dom"],
@@ -369,34 +377,19 @@ class NodeModule(ShellockModule):
                 f"'{name}' looks like one of your own files or a path alias, so nothing "
                 "is installed. Check the path; a file of your own is imported with "
                 "'./' in front.")}
-        return {
+        result = {
             "action": "install",
             "package": package,
             "commands": [f"npm install {package}"],
             "reasoning": f"Module '{package}' is not installed in this project.",
         }
+        if not is_known(package, "node"):
+            result["unverified"] = True
+            result["reasoning"] += " " + unverified_note([package], "node")
+        return result
 
     def _parse_packages_from_description(self, description: str) -> list[str]:
         """The packages a natural-language description names, in order."""
-        known_packages = {
-            "react", "react-dom", "react-router-dom", "react-native", "next", "nuxt",
-            "vue", "vue-router", "pinia", "svelte", "zustand",
-            "express", "fastify", "koa", "helmet", "morgan", "cors", "multer",
-            "typescript", "ts-node", "tsx",
-            "eslint", "prettier", "jest", "vitest", "mocha", "supertest",
-            "cypress", "playwright",
-            "webpack", "vite", "rollup", "esbuild", "turbo",
-            "tailwindcss", "sass", "less",
-            "axios", "node-fetch", "got", "graphql",
-            "mongoose", "mongodb", "pg", "redis", "ioredis",
-            "prisma", "sequelize", "typeorm",
-            "passport", "jsonwebtoken", "bcrypt", "winston",
-            "nodemon", "pm2", "dotenv",
-            "socket.io", "ws",
-            "zod", "joi", "yup",
-            "electron", "commander", "chalk", "inquirer", "ethers", "hardhat",
-        }
-
         # Aliases: common user terms → actual package names
         aliases = {
             "next.js": "next",
@@ -427,7 +420,7 @@ class NodeModule(ShellockModule):
         found = []
         for word in re.findall(r"[\w.-]+", text):
             word = word.strip(".-")
-            if word in known_packages or word in aliases:
+            if word in NPM_WORDS or word in aliases:
                 found.append(aliases.get(word, word))
 
         return list(dict.fromkeys(found))

@@ -93,8 +93,13 @@ For a missing Python module:
 The same checks apply to package names suggested by an AI model or replayed from
 an earlier fix. A command from either source is kept only if it installs or
 removes packages (`pip`, `npm`, `yarn`, `pnpm`), is `npm init -y`, or makes
-`./.venv`; anything else is left out and said so. For Node, built-in modules, relative paths, aliases and your own
-files are not installed; other names are not checked against the npm registry.
+`./.venv`; anything else is left out and said so.
+
+For Node, built-in modules, relative paths, aliases and your own files are not
+installed. npm names are not checked against the registry, so one that is not on
+Shellock's short list is called unverified and the default is no. An `init` plan
+with unverified AI-suggested names also defaults to no, and `--yes` will not run
+it.
 
 Commands that need administrator rights are shown, never run. Errors without a
 built-in explanation are reported as not diagnosed.

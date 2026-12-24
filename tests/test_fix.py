@@ -140,3 +140,69 @@ def test_init_stops_when_node_is_missing(monkeypatch):
     out = CliRunner().invoke(app, ["init", "express api", "--template", "--yes"])
     assert out.exit_code == 1, out.output
     assert "not installed" in out.output
+
+
+def a_real_package(monkeypatch):
+    """PyPI knows every name asked about, as an old and well-published package."""
+    record = {"info": {"home_page": "https://x.example"},
+              "releases": {f"1.{i}": [{"upload_time_iso_8601": "2015-01-01T00:00:00Z"}]
+                           for i in range(9)}}
+    monkeypatch.setattr("shellock_core.modules.python.packages.fetch_pypi", lambda name: record)
+
+
+@pytest.mark.parametrize("source", ["ai", "stored"])
+def test_enter_means_no_for_an_unverified_package(source, monkeypatch, tmp_path):
+    env, ran = environment(monkeypatch, tmp_path)
+    a_real_package(monkeypatch)
+    suggested_by(source, monkeypatch, "pip install zorgle")
+    out = fix(UNKNOWN, "\n")
+    assert "pip install zorgle" in out.output
+    assert "not on Shellock's list" in out.output
+    assert "default no" in out.output
+    assert ran == []
+    out = fix(UNKNOWN, "y\n")
+    assert ran == [f"{env}/bin/pip install zorgle"], out.output
+
+
+def test_enter_means_no_for_an_unlisted_npm_name(monkeypatch, tmp_path):
+    _, ran = environment(monkeypatch, tmp_path, module="node")
+    out = fix("Error: Cannot find module 'zorgle'", "\n")
+    assert "npm install zorgle" in out.output
+    assert "not on Shellock's list" in out.output
+    assert "default no" in out.output
+    assert ran == []
+
+
+def test_enter_still_means_yes_for_a_listed_npm_name(monkeypatch, tmp_path):
+    _, ran = environment(monkeypatch, tmp_path, module="node")
+    out = fix("Error: Cannot find module 'express'", "\n")
+    assert ran == ["npm install express"], out.output
+
+
+def test_init_from_the_ai_defaults_to_no_for_an_unverified_package(monkeypatch):
+    a_real_package(monkeypatch)
+    ai_writes(monkeypatch, packages=[{"name": "flask"}, {"name": "zorgle"}])
+    out = CliRunner().invoke(app, ["init", "web thing", "--name", "e"], input="\n")
+    assert "not on Shellock's list" in out.output
+    assert "[yes/no/edit/explain, default no]" in out.output
+    assert "Cancelled." in out.output  # and never_run did not fire
+    assert out.exit_code == 0, out.output
+
+
+def test_init_yes_does_not_install_an_unverified_package(monkeypatch):
+    a_real_package(monkeypatch)
+    ai_writes(monkeypatch, packages=[{"name": "zorgle"}])
+    out = CliRunner().invoke(app, ["init", "web thing", "--name", "e", "--yes"])
+    assert out.exit_code == 1, out.output
+    assert "Nothing was run" in out.output
+    assert isinstance(out.exception, SystemExit)
+
+
+def ai_writes(monkeypatch, **spec):
+    """Make the AI answer init with *spec*."""
+    monkeypatch.setattr("shellock_core.core.onboarding.needs_onboarding", lambda: False)
+    monkeypatch.setattr("shellock_core.core.llm.LLMClient.is_available", lambda self: True)
+    monkeypatch.setattr(
+        "shellock_core.core.llm.LLMClient.generate_spec",
+        lambda self, **kwargs: {"env_id": "e", "module": kwargs["module_name"], **spec},
+    )

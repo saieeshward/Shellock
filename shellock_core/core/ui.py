@@ -129,14 +129,16 @@ def show_approval(
     commands: list[Command],
     warnings: list[dict[str, Any]] | None = None,
     replacing: str | None = None,
+    default_no: bool = False,
 ) -> bool | str:
     """Display the environment spec AND commands in a single approval screen.
 
     Returns True if the user approves, False if rejected,
-    or "edit" / "explain" for those actions.
+    or "edit" / "explain" for those actions.  With *default_no*, pressing
+    Enter rejects.
     """
     if _plain_mode():
-        return _plain_approval(spec, commands, warnings, replacing)
+        return _plain_approval(spec, commands, warnings, replacing, default_no)
 
     from rich.console import Console
     from rich.panel import Panel
@@ -203,7 +205,10 @@ def show_approval(
 
     while True:
         console.print()
-        response = console.input("[yellow]Proceed?[/] [dim]\\[yes/no/edit/explain][/] → ").strip().lower()
+        choices = "yes/no/edit/explain" + (", default no" if default_no else "")
+        response = console.input(f"[yellow]Proceed?[/] [dim]\\[{choices}][/] → ").strip().lower()
+        if default_no:
+            response = response or "no"
 
         if response in ("yes", "y", ""):
             return True
@@ -980,6 +985,7 @@ def _plain_approval(
     commands: list[Command],
     warnings: list[dict[str, Any]] | None = None,
     replacing: str | None = None,
+    default_no: bool = False,
 ) -> bool | str:
     print(f"\n--- Environment Plan ({spec.module}) ---")
     print(f"  Name:     {spec.env_id}")
@@ -1004,7 +1010,10 @@ def _plain_approval(
         print(f"\n  {spec.reasoning}")
     print()
     while True:
-        r = input("Proceed? [yes/no/edit/explain] → ").strip().lower()
+        choices = "yes/no/edit/explain" + (", default no" if default_no else "")
+        r = input(f"Proceed? [{choices}] → ").strip().lower()
+        if default_no:
+            r = r or "no"
         if r in ("yes", "y", ""):
             return True
         elif r in ("no", "n"):

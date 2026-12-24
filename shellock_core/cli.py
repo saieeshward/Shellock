@@ -140,7 +140,7 @@ def init(
     from shellock_core.core import adaptive, context, dispatcher, registry, ui
     from shellock_core.core.llm import LLMClient
     from shellock_core.core.module_loader import detect_modules, get_module
-    from shellock_core.modules.python.packages import screen_packages
+    from shellock_core.modules.python.packages import is_known, screen_packages, unverified_note
     from shellock_core.core.schemas import (
         ActionType,
         Command,
@@ -306,6 +306,15 @@ def init(
         ui.show_error(f"Invalid spec: {e}")
         raise typer.Exit(1)
 
+    # Names only the AI vouches for: the plan then defaults to no
+    ai_names = [p.name for p in spec.packages] if llm_wrote_spec else []
+    unverified = [n for n in ai_names if not is_known(n, active_module.name)]
+
+    def unverified_warnings(names: list[str]) -> list[dict[str, str]]:
+        if not names:
+            return []
+        return [{"level": "caution", "message": unverified_note(names, active_module.name)}]
+
     # Axis 1: Suggest tools from user preferences
     current_pkg_names = [p.name for p in spec.packages]
     suggested = adaptive.suggest_from_preferences(profile, "tools", current_pkg_names)
@@ -345,6 +354,7 @@ def init(
     # Validate spec against system reality
     warnings = active_module.validate_spec(spec.model_dump())
     warnings += [{"level": "caution", "message": note} for note in screened_notes]
+    warnings += unverified_warnings(unverified)
 
     # Generate commands from module (needed for unified approval screen)
     commands = active_module.dispatch(spec.model_dump())
@@ -377,10 +387,17 @@ def init(
         if dry_run:
             ui.show_info("Dry run — no changes made.")
             return
+        if unverified:
+            ui.show_error(
+                "Nothing was run: --yes does not approve unverified packages. "
+                "Run init without --yes to decide."
+            )
+            raise typer.Exit(1)
         approved = True
     else:
         while True:
-            result = ui.show_approval(spec, validated, warnings, replacing=replacing_summary)
+            result = ui.show_approval(spec, validated, warnings, replacing=replacing_summary,
+                                      default_no=bool(unverified))
             if result is True:
                 approved = True
                 break
@@ -390,7 +407,10 @@ def init(
             elif result == "edit":
                 spec = ui.prompt_edit_spec(spec)
                 # Re-validate and re-generate commands after editing
+                kept = {p.name for p in spec.packages}
+                unverified = [n for n in unverified if n in kept]
                 warnings = active_module.validate_spec(spec.model_dump())
+                warnings += unverified_warnings(unverified)
                 commands = active_module.dispatch(spec.model_dump())
                 command_objects = [
                     Command.model_validate(c) if isinstance(c, dict) else Command(command=str(c))

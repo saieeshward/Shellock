@@ -111,6 +111,32 @@ WELL_KNOWN = {
     "transformers", "typer", "uvicorn",
 }
 
+# The npm names Shellock recognises in a description, and those it adds itself.
+# npm names are not checked against the registry, so any other is unverified.
+NPM_WORDS = {
+    "react", "react-dom", "react-router-dom", "react-native", "next", "nuxt",
+    "vue", "vue-router", "pinia", "svelte", "zustand",
+    "express", "fastify", "koa", "helmet", "morgan", "cors", "multer",
+    "typescript", "ts-node", "tsx",
+    "eslint", "prettier", "jest", "vitest", "mocha", "supertest",
+    "cypress", "playwright",
+    "webpack", "vite", "rollup", "esbuild", "turbo",
+    "tailwindcss", "sass", "less",
+    "axios", "node-fetch", "got", "graphql",
+    "mongoose", "mongodb", "pg", "redis", "ioredis",
+    "prisma", "sequelize", "typeorm",
+    "passport", "jsonwebtoken", "bcrypt", "winston",
+    "nodemon", "pm2", "dotenv",
+    "socket.io", "ws",
+    "zod", "joi", "yup",
+    "electron", "commander", "chalk", "inquirer", "ethers", "hardhat",
+}
+KNOWN_NPM = NPM_WORDS | {
+    "@nestjs/core", "@nestjs/common", "@nestjs/platform-express", "reflect-metadata",
+    "rxjs", "@angular/core", "@angular/common", "@angular/compiler",
+    "@angular/platform-browser", "zone.js", "@hapi/hapi", "telegraf", "discord.js",
+}
+
 # Names people give their own files. Never installed on a guess.
 COMMON_LOCAL_NAMES = {
     "app", "api", "base", "cli", "common", "conf", "config", "constants",
@@ -312,6 +338,22 @@ _VERBS = {
 _MANAGERS = {"python": {"pip"}, "node": {"npm", "yarn", "pnpm"}}
 
 
+def is_known(package: str, module: str) -> bool:
+    """Is this on a reviewed list? A version or extras may follow the name."""
+    if module == "node":
+        return re.sub(r"(?<!^)@.*", "", package).lower() in KNOWN_NPM
+    name = re.split(r"[\[<>=!~]", package)[0]
+    return name.lower() in WELL_KNOWN or name in IMPORT_TO_PACKAGE.values()
+
+
+def unverified_note(names: list[str], module: str) -> str:
+    listed = ", ".join(f"'{n}'" for n in names)
+    why = ("PyPI only says the name exists" if module == "python"
+           else "npm names are not checked against the registry")
+    return (f"Unverified: {listed} not on Shellock's list of known packages ({why}), "
+            "so Shellock cannot tell whether it is what you need. Check before saying yes.")
+
+
 def check_name(name: str, project_path: str) -> tuple[str | None, str]:
     """A package name someone else suggested: (name to use or None, why not)."""
     if name in IMPORT_TO_PACKAGE and name not in IMPORT_TO_PACKAGE.values():
@@ -326,35 +368,39 @@ def check_name(name: str, project_path: str) -> tuple[str | None, str]:
     return (name, "") if status == "ok" else (None, note)
 
 
-def _screen_command(command: str, module: str, project_path: str) -> tuple[str | None, str]:
+def _screen_command(
+    command: str, module: str, project_path: str
+) -> tuple[str | None, str, list[str]]:
     """The command rebuilt from checked parts, or None and the reason.
+
+    The last item lists the packages it installs that are not on a known list.
 
     Anything that is not one of the shapes below is refused: making ./.venv,
     ``npm init -y``, and a package manager installing or removing packages.
     """
     refused = f"Left out '{command}'."
     if _SHELL_CHARS.search(command):
-        return None, refused
+        return None, refused, []
     try:
         words = shlex.split(command)
     except ValueError:
-        return None, refused
+        return None, refused, []
 
     if module == "python" and words and _PYTHON.fullmatch(words[0]):
         if words[0] in {"python", "python3"} and words[1:] == ["-m", "venv", ".venv"]:
-            return shlex.join(words), ""
+            return shlex.join(words), "", []
         if words[1:3] == ["-m", "pip"]:
             words = ["pip", *words[3:]]
     if module == "python" and words and words[0] == "pip3":
         words[0] = "pip"  # only "pip" is turned into the environment's own
     if module == "node" and words == ["npm", "init", "-y"]:
-        return shlex.join(words), ""
+        return shlex.join(words), "", []
     if (len(words) < 2 or words[0] not in _MANAGERS.get(module, ())
             or words[1] not in _VERBS[words[0]]):
-        return None, refused
+        return None, refused, []
 
     removing = words[1] in {"uninstall", "remove"}
-    checked, named = words[:2], 0
+    checked, named, unverified = words[:2], 0, []
     for word in words[2:]:
         if word in _HARMLESS_FLAGS:
             checked.append(word)
@@ -362,27 +408,31 @@ def _screen_command(command: str, module: str, project_path: str) -> tuple[str |
         named += 1
         if removing:
             if not (_NPM_NAME if module == "node" else _VALID_NAME).fullmatch(word):
-                return None, refused
+                return None, refused, []
             checked.append(word)
         elif module == "node":
             name = word.rsplit("@", 1)[0] if "@" in word[1:] else word
             if name in NODE_BUILTINS or name.lower() in COMMON_LOCAL_NAMES or is_local(name, project_path):
-                return None, f"{refused} '{name}' is not a package to install."
+                return None, f"{refused} '{name}' is not a package to install.", []
             if word.startswith("-") or "://" in word or ":" in word:
-                return None, refused
+                return None, refused, []
             checked.append(word)
+            if not is_known(name, module):
+                unverified.append(name)
         else:
             requirement = _REQUIREMENT.match(word)
             if not requirement:
-                return None, refused
+                return None, refused, []
             name, why = check_name(requirement.group(1), project_path)
             if name is None:
-                return None, f"{refused} {why}"
+                return None, f"{refused} {why}", []
             checked.append(name + (requirement.group(2) or "") + requirement.group(3))
+            if not is_known(name, module):
+                unverified.append(name)
     # A bare "npm install" installs what package.json lists; nothing else may be empty
     if not named and (removing or module != "node"):
-        return None, refused
-    return shlex.join(checked).replace("'[", "[").replace("]'", "]"), ""
+        return None, refused, []
+    return shlex.join(checked).replace("'[", "[").replace("]'", "]"), "", unverified
 
 
 def screen_fix(fix: dict[str, Any], module: str, project_path: str) -> dict[str, Any]:
@@ -390,16 +440,22 @@ def screen_fix(fix: dict[str, Any], module: str, project_path: str) -> dict[str,
     commands = fix.get("commands") or []
     if isinstance(commands, str):
         commands = [commands]
-    kept, notes = [], []
+    kept, notes, unverified = [], [], []
     for command in commands:
-        checked, why = _screen_command(str(command).strip(), module, project_path)
+        checked, why, unknown = _screen_command(str(command).strip(), module, project_path)
         if checked:
             kept.append(checked)
+            unverified += unknown
         else:
             notes.append(why)
     screened = {**fix, "commands": kept}
+    if unverified:
+        screened["unverified"] = True  # the default answer becomes no
+        notes.append(unverified_note(unverified, module))
+    reasoning = str(fix.get("reasoning") or "")
+    notes = [note for note in notes if note not in reasoning]  # a replayed fix has them
     if notes:
-        screened["reasoning"] = " ".join([str(fix.get("reasoning") or "")] + notes).strip()
+        screened["reasoning"] = " ".join([reasoning] + notes).strip()
     return screened
 
 
