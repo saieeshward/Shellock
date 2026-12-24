@@ -274,3 +274,33 @@ def test_windows_rollback_lines_are_read_with_their_backslashes(command, home, m
         context.setattr(os, "name", "nt")
         words = rollback._words(command)
     assert "C:\\Users\\Jo\\envs\\e" in words[-1 if words[0] == "rmdir" else 0]
+
+
+@pytest.mark.parametrize("target", [
+    "/", "{home}", "{state}", "{envs}", "{envs}/", "{envs}/.", "{envs}/..",
+    "{envs}/e/..", "{envs}/e/../..", "{envs}/e/bin", "{envs}/*", "{envs}/e*",
+    "{envs}/../envs", "{outside}", "{envs}/e/../../../project", "{envs}/link",
+    "{envs}/link/", "e", ".", ".venv", "~/x", "$HOME",
+])
+def test_rollback_never_removes_outside_the_environments_folder(
+    target, home, monkeypatch, tmp_path
+):
+    (envs(home) / "e" / "bin").mkdir(parents=True)
+    (tmp_path / "outside").mkdir()
+    (envs(home) / "link").symlink_to(tmp_path / "outside")
+    target = target.format(home=home, state=home / ".shellock", envs=envs(home),
+                           outside=tmp_path / "outside")
+    saved_rollback(f"rm -rf {target}")
+    ran = runs(monkeypatch)
+    out = shellock("rollback", "--yes")
+    assert ran == [], out.output
+    assert out.exit_code == 1 and "will not be run" in out.output
+
+
+def test_rollback_removes_an_environment_with_a_space_in_its_path(home, monkeypatch):
+    env = envs(home) / "my env"
+    env.mkdir()
+    saved_rollback(f"rm -rf '{env}/'")
+    ran = runs(monkeypatch)
+    out = shellock("rollback", "--yes")
+    assert ran == [f"rm -rf '{env}'"], out.output

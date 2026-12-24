@@ -26,6 +26,21 @@ def env_entry(name: str) -> Path | None:
     return envs_dir() / name
 
 
+def removable(path: str) -> Path | None:
+    """*path* if it is one environment in Shellock's folder, else None.
+
+    A rollback may remove nothing else: not the folder, not above it, not
+    through a link that leads elsewhere.
+    """
+    entry = Path(path)
+    if not entry.is_absolute() or ".." in entry.parts or set("*?") & set(entry.name):
+        return None
+    folder = _real(envs_dir())
+    if _real(entry.parent) != folder or _real(entry).parent != folder:
+        return None
+    return entry
+
+
 def _real(path: str | Path) -> Path:
     """Where *path* leads, links and ".." followed, comparable as text."""
     return Path(os.path.normcase(Path(path).resolve()))

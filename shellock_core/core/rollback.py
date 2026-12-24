@@ -13,7 +13,7 @@ import shlex
 from pathlib import Path
 
 from shellock_core.core.dispatcher import join
-from shellock_core.core.environments import is_trusted
+from shellock_core.core.environments import is_trusted, removable
 from shellock_core.modules.python import packages
 
 
@@ -67,7 +67,10 @@ def _screen(command: str) -> tuple[str | None, str]:
 
     remove = ["rmdir", "/s", "/q"] if os.name == "nt" else ["rm", "-rf"]
     if words[:-1] == remove:
-        return join(words), ""
+        env = removable(words[-1])
+        if env is None:
+            return None, "it would not remove one environment in Shellock's own folder."
+        return join([*remove, str(env)]), ""
     if words[:2] == ["npm", "uninstall"]:
         if words[2:] and all(_npm_package(w) for w in words[2:]):
             return join(words), ""
