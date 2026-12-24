@@ -160,7 +160,6 @@ def show_approval(
         return _plain_approval(spec, commands, warnings, replacing, default_no)
 
     from rich.console import Console
-    from rich.markup import escape
     from rich.panel import Panel
     from rich.table import Table
 
@@ -408,7 +407,6 @@ def show_plan_preview(
         return
 
     from rich.console import Console
-    from rich.markup import escape
     from rich.panel import Panel
     from rich.table import Table
 
