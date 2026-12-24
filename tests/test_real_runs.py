@@ -167,3 +167,20 @@ def test_npm_uninstall_stays_in_the_project(project, offline_npm, tmp_path):
     (project / ".npmrc").write_text("global=true\n")
     out = rollback("npm uninstall left-pad")
     assert (offline_npm / "lib" / "node_modules" / "left-pad").exists(), out.output
+
+
+def test_a_project_full_of_planted_programs_starts_none_of_them(project):
+    """Every stored line at once: uninstall, pip/, npm and venv.py are planted."""
+    env = real_venv(project.parent / "home" / ".shellock" / "envs" / "e")
+    for name in ("uninstall", "npm", "npm.cmd", "pip.exe", "git", "rm"):
+        plant(project / name, f"marker-{name}")
+    shadow(project, "pip")
+    out = rollback(
+        "PATH=.:/../../home/.shellock/envs/e/bin/pip uninstall -y flask",
+        f"{env}/bin/python -m pip uninstall -y flask",
+        "npm uninstall left-pad",
+        "./uninstall",
+        f"rm -rf {env}",
+    )
+    assert markers(project) == [], out.output
+    assert not env.exists(), out.output  # and the honest lines still ran
