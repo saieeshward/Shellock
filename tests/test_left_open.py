@@ -10,11 +10,17 @@ import hashlib
 import http.server
 import io
 import json
+import os
+import shutil
+import subprocess
 import tarfile
 import threading
 from pathlib import Path
 
 import pytest
+
+from shellock_core.core import registry
+from shellock_core.core.schemas import EnvSpec, PackageSpec
 
 from .test_second_review import (  # noqa: F401  (project and real_npm are fixtures)
     git_repo,
@@ -231,3 +237,166 @@ def test_the_users_own_npm_settings_are_left_alone(monkeypatch):
     env = child_env()
     assert env["NPM_CONFIG_SCRIPT_SHELL"] == "/bin/mine"
     assert "npm_config_script_shell" not in env
+
+
+# ── 2: generated files ──────────────────────────────────────────
+
+GENERATED = {"dockerfile": "Dockerfile", "github": ".github/workflows/ci.yml",
+             "gitlab": ".gitlab-ci.yml"}
+
+
+def saved(module="python", **more):
+    registry.save_spec(".", EnvSpec(env_id="e", module=module, **more))
+
+
+def generate(kind, *more):
+    args = ["dockerfile"] if kind == "dockerfile" else ["ci", "--provider", kind]
+    return shellock("generate", *args, *more)
+
+
+NEWLINE = "x\nRUN echo injected\n      - run: echo injected\n#"
+BAD_PACKAGES = {
+    "newline": PackageSpec(name=f"flask{NEWLINE}"),
+    "in-version": PackageSpec(name="flask", version=f"1.0{NEWLINE}"),
+    "in-extras": PackageSpec(name="flask", extras=[NEWLINE]),
+    "carriage-return": PackageSpec(name="flask\rRUN echo injected"),
+    "line-separator": PackageSpec(name="flask\u2028RUN echo injected"),
+    "an-option": PackageSpec(name="--index-url=http://127.0.0.1:9/simple"),
+    "expression": PackageSpec(name="flask${{ secrets.TOKEN }}"),
+}
+
+
+@pytest.mark.parametrize("kind", GENERATED)
+@pytest.mark.parametrize("bad", BAD_PACKAGES)
+def test_a_saved_package_cannot_add_to_a_generated_file(kind, bad):
+    saved(packages=[BAD_PACKAGES[bad]])
+    out = generate(kind)
+    assert out.exit_code == 1 and "Not written" in out.output, out.output
+    assert not Path(GENERATED[kind]).exists()
+
+
+@pytest.mark.parametrize("module", ["python", "node"])
+@pytest.mark.parametrize("env_vars", [
+    {"A": NEWLINE}, {f"A{NEWLINE}": "1"}, {"A=1 B": "2"}, {"A": "1\x1b[2J"},
+], ids=["value", "name", "two-names", "escape"])
+def test_a_saved_variable_cannot_add_to_a_dockerfile(module, env_vars):
+    saved(module, env_vars=env_vars)
+    out = generate("dockerfile")
+    assert out.exit_code == 1 and "Not written" in out.output, out.output
+    assert not Path("Dockerfile").exists() and "\x1b[2J" not in out.output
+
+
+def test_variables_that_no_file_takes_do_not_stop_ci():
+    saved(env_vars={"A": NEWLINE})
+    out = generate("github")
+    assert out.exit_code == 0, out.output
+    assert "injected" not in Path(GENERATED["github"]).read_text()
+
+
+ODD_VALUES = {"PLAIN": "postgres://db:5432/app", "SPACE": "a b C=d", "DOLLAR": "$HOME ${PATH}",
+              "SLASH": "ends\\", "QUOTE": 'say "hi"', "HASH": "# not a comment", "EMPTY": "",
+              "HEREDOC": "<<EOF"}
+
+
+def docker_works():
+    return shutil.which("docker") is not None and subprocess.run(
+        ["docker", "buildx", "version"], capture_output=True).returncode == 0
+
+
+needs_docker = pytest.mark.skipif(not docker_works(), reason="needs docker")
+
+
+def build_from_nothing(tmp_path, drop=("FROM ", "COPY ", "CMD ")):
+    """Docker's own reading of the Dockerfile's other lines. Pulls nothing."""
+    lines = [line for line in Path("Dockerfile").read_text().split("\n")
+             if not line.startswith(drop)]
+    context = tmp_path / "context"
+    context.mkdir()
+    (context / "Dockerfile").write_text("\n".join(["FROM scratch", *lines]))
+    return subprocess.run(
+        ["docker", "buildx", "build", "--network=none", "--progress=plain",
+         "--provenance=false", "--output", f"type=oci,dest={tmp_path / 'image.tar'}",
+         str(context)], capture_output=True, text=True, timeout=300)
+
+
+@needs_docker
+def test_docker_reads_saved_variables_as_they_are(tmp_path):
+    saved(env_vars=ODD_VALUES)
+    assert generate("dockerfile").exit_code == 0
+    done = build_from_nothing(tmp_path)
+    assert done.returncode == 0, done.stderr[-2000:]
+    with tarfile.open(tmp_path / "image.tar") as tar:
+        def blob(digest):
+            return json.load(tar.extractfile("blobs/" + digest.replace(":", "/")))
+        index = json.load(tar.extractfile("index.json"))
+        config = blob(blob(index["manifests"][0]["digest"])["config"]["digest"])
+    env = dict(entry.split("=", 1) for entry in config["config"]["Env"])
+    env.pop("PATH", None)
+    assert env == ODD_VALUES
+
+
+@needs_docker
+def test_docker_finds_no_instruction_in_a_saved_variable(tmp_path):
+    saved(env_vars={"A": "x\nRUN echo from-a-saved-value"})
+    generate("dockerfile")
+    if Path("Dockerfile").exists():
+        done = build_from_nothing(tmp_path)
+        assert "from-a-saved-value" not in done.stderr, done.stderr[-2000:]
+
+
+def test_ordinary_values_are_written_as_before():
+    saved(packages=[PackageSpec(name="flask", version=">=2")], env_vars={"A": "1"})
+    assert generate("dockerfile").exit_code == 0
+    text = Path("Dockerfile").read_text()
+    assert "RUN pip install --no-cache-dir 'flask>=2'\nENV A=1\n" in text
+
+
+def outside(tmp_path):
+    file = tmp_path / "outside.txt"
+    file.write_text("mine")
+    return file
+
+
+@posix_only
+@pytest.mark.parametrize("how", ["dockerfile-link", "dockerfile-hardlink", "dangling",
+                                 "gitlab-link", "github-folder", "workflows-folder",
+                                 "link-inside", "output-above"])
+def test_generate_does_not_write_through_a_link_or_outside(how, tmp_path):
+    saved()
+    file, kind, more = outside(tmp_path), "dockerfile", []
+    if how == "dockerfile-link":
+        Path("Dockerfile").symlink_to(file)
+    elif how == "dockerfile-hardlink":
+        os.link(file, "Dockerfile")
+    elif how == "dangling":
+        Path("Dockerfile").symlink_to(tmp_path / "made")
+    elif how == "gitlab-link":
+        kind = "gitlab"
+        Path(".gitlab-ci.yml").symlink_to(file)
+    elif how in ("github-folder", "workflows-folder"):
+        kind = "github"
+        (tmp_path / "elsewhere").mkdir()
+        if how == "github-folder":
+            Path(".github").symlink_to(tmp_path / "elsewhere")
+        else:
+            Path(".github").mkdir()
+            Path(".github/workflows").symlink_to(tmp_path / "elsewhere")
+    elif how == "link-inside":
+        Path("app.py").write_text("mine")
+        Path("Dockerfile").symlink_to("app.py")
+    else:
+        more = ["--output", "../outside.txt"]
+    out = generate(kind, *more)
+    assert out.exit_code == 1 and "Not written" in out.output, out.output
+    assert file.read_text() == "mine" and not (tmp_path / "made").exists()
+    assert not list((tmp_path / "elsewhere").rglob("*.yml"))
+    if how == "link-inside":
+        assert Path("app.py").read_text() == "mine"
+
+
+def test_generate_into_a_folder_of_the_project():
+    saved()
+    Path("docker").mkdir()
+    assert generate("dockerfile", "--output", "docker/Dockerfile").exit_code == 0
+    assert generate("dockerfile").exit_code == 0 and generate("dockerfile").exit_code == 0
+    assert generate("github").exit_code == 0

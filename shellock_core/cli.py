@@ -1473,6 +1473,7 @@ def dockerfile(
         ui.show_error("No Shellock environment found. Run 'shellock init' first.")
         raise typer.Exit(1)
 
+    _check_file_values(spec, variables=True)
     lines = []
     if spec.module == "python":
         py_ver = _file_python(spec)
@@ -1482,7 +1483,7 @@ def dockerfile(
         if spec.packages:
             lines.append(f"RUN pip install --no-cache-dir {_file_packages(spec)}")
         for key, val in spec.env_vars.items():
-            lines.append(f"ENV {key}={val}")
+            lines.append(f"ENV {key}={_file_value(val)}")
         lines.append('CMD ["python", "app.py"]')
     elif spec.module == "node":
         lines.append("FROM node:lts-slim")
@@ -1491,14 +1492,14 @@ def dockerfile(
         lines.append("RUN npm ci")
         lines.append("COPY . .")
         for key, val in spec.env_vars.items():
-            lines.append(f"ENV {key}={val}")
+            lines.append(f"ENV {key}={_file_value(val)}")
         lines.append('CMD ["node", "index.js"]')
     else:
         ui.show_error(f"Dockerfile generation not supported for module '{spec.module}'")
         raise typer.Exit(1)
 
     content = "\n".join(lines) + "\n"
-    Path(output).write_text(content)
+    _write_generated(output, content)
     ui.show_success(f"Generated {output}")
     for line in lines:
         ui.show_info(f"  {line}")
@@ -1518,6 +1519,7 @@ def ci(
         ui.show_error("No Shellock environment found. Run 'shellock init' first.")
         raise typer.Exit(1)
 
+    _check_file_values(spec)
     if provider == "github":
         out_path = output or ".github/workflows/ci.yml"
         content = _generate_github_ci(spec)
@@ -1528,9 +1530,64 @@ def ci(
         ui.show_error(f"Unknown CI provider: {provider}. Use 'github' or 'gitlab'.")
         raise typer.Exit(1)
 
-    Path(out_path).parent.mkdir(parents=True, exist_ok=True)
-    Path(out_path).write_text(content)
+    _write_generated(out_path, content)
     ui.show_success(f"Generated {out_path}")
+
+
+def _check_file_values(spec: "EnvSpec", variables: bool = False) -> None:
+    """Stop before a saved value can start a line of its own in a generated file.
+
+    A leading "-" would be read by pip as an option, "${{" by GitHub as an
+    expression.
+    """
+    from shellock_core.core import ui
+
+    bad = [("package", text) for text in (p.to_install_string() for p in spec.packages)
+           if not text.isprintable() or text.startswith("-") or "$" in text]
+    if variables:
+        bad += [("variable name", key) for key in spec.env_vars
+                if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key)]
+        bad += [("value of", key) for key, value in spec.env_vars.items()
+                if not value.isprintable()]
+    if bad:
+        kind, text = bad[0]
+        ui.show_error(
+            f"Not written: the {kind} {ascii(text)} in .shellock/spec.json cannot "
+            "go into a file as it is."
+        )
+        raise typer.Exit(1)
+
+
+def _file_value(value: str) -> str:
+    """A variable's value for a Dockerfile's ENV, read back exactly as it is."""
+    if re.fullmatch(r"[A-Za-z0-9_./:@%+,=-]+", value):
+        return value
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$")
+    return f'"{escaped}"'
+
+
+def _write_generated(path: str, content: str) -> None:
+    """Write a generated file inside the project, never through a link."""
+    from shellock_core.core import ui
+
+    root = os.path.realpath(os.getcwd())
+    named = os.path.join(root, path)
+    target = os.path.normpath(named)
+    plain = (
+        os.path.normcase(os.path.realpath(named)) == os.path.normcase(target)
+        and os.path.normcase(target).startswith(os.path.normcase(os.path.join(root, "")))
+        # a second name for a file that may be anywhere
+        and not (os.path.isfile(target) and os.stat(target).st_nlink > 1)
+    )
+    if not plain:
+        ui.show_error(f"Not written: {path} is a link or is outside this project.")
+        raise typer.Exit(1)
+    try:
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        Path(target).write_text(content)
+    except OSError as error:
+        ui.show_error(f"Not written: {path}: {error.strerror}.")
+        raise typer.Exit(1) from None
 
 
 def _file_python(spec: "EnvSpec") -> str:
