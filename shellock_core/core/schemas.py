@@ -97,6 +97,9 @@ class EnvSpec(BaseModel):
         description="e.g. '3.11' for Python, '20' for Node",
     )
     packages: list[PackageSpec] = Field(default_factory=list)
+    suggested: list[str] = Field(
+        default_factory=list, description="Optional packages, listed but not installed"
+    )
     env_vars: dict[str, str] = Field(default_factory=dict)
     post_hooks: list[str] = Field(default_factory=list)
     env_path: str | None = None

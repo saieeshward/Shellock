@@ -129,16 +129,19 @@ def show_approval(
     commands: list[Command],
     warnings: list[dict[str, Any]] | None = None,
     replacing: str | None = None,
+    default_no: bool = False,
 ) -> bool | str:
     """Display the environment spec AND commands in a single approval screen.
 
     Returns True if the user approves, False if rejected,
-    or "edit" / "explain" for those actions.
+    or "edit" / "explain" for those actions.  With *default_no*, pressing
+    Enter rejects.
     """
     if _plain_mode():
-        return _plain_approval(spec, commands, warnings, replacing)
+        return _plain_approval(spec, commands, warnings, replacing, default_no)
 
     from rich.console import Console
+    from rich.markup import escape
     from rich.panel import Panel
     from rich.table import Table
 
@@ -164,7 +167,7 @@ def show_approval(
         table.add_row("Runtime", f"Python {spec.runtime_version}")
     if spec.packages:
         pkg_strs = [p.to_install_string() for p in spec.packages]
-        table.add_row("Packages", ", ".join(pkg_strs))
+        table.add_row("Packages", escape(", ".join(pkg_strs)))
     if spec.env_path:
         table.add_row("Path", f"[dim]{spec.env_path}[/]")
     if spec.env_vars:
@@ -179,11 +182,11 @@ def show_approval(
             level = w.get("level", "info")
             msg = w.get("message", "")
             if level == "caution":
-                console.print(f"  [yellow]⚠[/]  {msg}")
+                console.print(f"  [yellow]⚠[/]  {escape(msg)}")
             elif level == "error":
-                console.print(f"  [red]✗[/]  {msg}")
+                console.print(f"  [red]✗[/]  {escape(msg)}")
             else:
-                console.print(f"  [dim]ℹ[/]  {msg}")
+                console.print(f"  [dim]ℹ[/]  {escape(msg)}")
 
     # Commands
     if commands:
@@ -191,19 +194,22 @@ def show_approval(
         console.print(f"  [bold]Commands to run:[/]")
         for cmd in commands:
             if cmd.impact == Impact.SAFE:
-                console.print(f"    [green]✓[/] {cmd.command}")
+                console.print(f"    [green]✓[/] {escape(cmd.command)}")
             elif cmd.impact == Impact.CAUTION:
-                console.print(f"    [yellow]⚠[/] {cmd.command}")
+                console.print(f"    [yellow]⚠[/] {escape(cmd.command)}")
             elif cmd.impact == Impact.BLOCKED:
-                console.print(f"    [red]✗[/] {cmd.command}  [dim](blocked)[/]")
+                console.print(f"    [red]✗[/] {escape(cmd.command)}  [dim](blocked)[/]")
 
     if spec.reasoning:
         console.print()
-        console.print(f"  [dim]{spec.reasoning}[/]")
+        console.print(f"  [dim]{escape(spec.reasoning)}[/]")
 
     while True:
         console.print()
-        response = console.input("[yellow]Proceed?[/] [dim]\\[yes/no/edit/explain][/] → ").strip().lower()
+        choices = "yes/no/edit/explain" + (", default no" if default_no else "")
+        response = console.input(f"[yellow]Proceed?[/] [dim]\\[{choices}][/] → ").strip().lower()
+        if default_no:
+            response = response or "no"
 
         if response in ("yes", "y", ""):
             return True
@@ -243,7 +249,7 @@ def _sanitize_name(raw: str) -> str:
     s = raw.strip().lower()
     s = re.sub(r"[^a-z0-9._-]", "-", s)
     s = re.sub(r"-{2,}", "-", s)
-    return s.strip("-") or "shellock-env"
+    return s.strip("-.") or "shellock-env"  # "." or ".." would name a folder above
 
 
 def prompt_edit_spec(spec: EnvSpec) -> EnvSpec:
@@ -257,6 +263,7 @@ def prompt_edit_spec(spec: EnvSpec) -> EnvSpec:
     from pathlib import Path as _Path
 
     from rich.console import Console
+    from rich.markup import escape
 
     console = Console()
     console.print()
@@ -264,19 +271,20 @@ def prompt_edit_spec(spec: EnvSpec) -> EnvSpec:
     console.print()
 
     # Name
-    new_id = console.input(f"  [bold]Name[/]     [{spec.env_id}]: ").strip()
+    new_id = console.input(f"  [bold]Name[/]     \\[{spec.env_id}]: ").strip()
     if new_id:
         spec.env_id = _sanitize_name(new_id)
         spec.env_path = str(_Path.home() / ".shellock" / "envs" / spec.env_id)
 
     # runtime_version
-    new_runtime = console.input(f"  [bold]Runtime[/]  [{spec.runtime_version or 'auto'}]: ").strip()
+    new_runtime = console.input(
+        f"  [bold]Runtime[/]  \\[{escape(spec.runtime_version or 'auto')}]: ").strip()
     if new_runtime:
         spec.runtime_version = new_runtime
 
     # packages
     current_pkgs = ", ".join(p.to_install_string() for p in spec.packages) if spec.packages else "none"
-    console.print(f"  [dim]Packages: {current_pkgs}[/]")
+    console.print(f"  [dim]Packages: {escape(current_pkgs)}[/]")
     new_pkgs = console.input("  [bold]Packages[/] (comma-separated, or Enter to keep): ").strip()
     if new_pkgs:
         parsed = [_parse_package_string(p) for p in new_pkgs.split(",")]
@@ -382,6 +390,7 @@ def show_plan_preview(
         return
 
     from rich.console import Console
+    from rich.markup import escape
     from rich.panel import Panel
     from rich.table import Table
 
@@ -404,7 +413,7 @@ def show_plan_preview(
     if spec.runtime_version:
         table.add_row("Runtime", f"Python {spec.runtime_version}")
     if spec.packages:
-        table.add_row("Packages", ", ".join(p.to_install_string() for p in spec.packages))
+        table.add_row("Packages", escape(", ".join(p.to_install_string() for p in spec.packages)))
     if spec.env_path:
         table.add_row("Path", f"[dim]{spec.env_path}[/]")
     console.print(table)
@@ -414,33 +423,36 @@ def show_plan_preview(
             level = w.get("level", "info")
             msg = w.get("message", "")
             if level == "caution":
-                console.print(f"  [yellow]⚠[/]  {msg}")
+                console.print(f"  [yellow]⚠[/]  {escape(msg)}")
             elif level == "error":
-                console.print(f"  [red]✗[/]  {msg}")
+                console.print(f"  [red]✗[/]  {escape(msg)}")
             else:
-                console.print(f"  [dim]ℹ[/]  {msg}")
+                console.print(f"  [dim]ℹ[/]  {escape(msg)}")
 
     if commands:
         console.print()
         for cmd in commands:
             if cmd.impact == Impact.SAFE:
-                console.print(f"    [green]✓[/] {cmd.command}")
+                console.print(f"    [green]✓[/] {escape(cmd.command)}")
             elif cmd.impact == Impact.CAUTION:
-                console.print(f"    [yellow]⚠[/] {cmd.command}")
+                console.print(f"    [yellow]⚠[/] {escape(cmd.command)}")
             elif cmd.impact == Impact.BLOCKED:
-                console.print(f"    [red]✗[/] {cmd.command}  [dim](blocked)[/]")
+                console.print(f"    [red]✗[/] {escape(cmd.command)}  [dim](blocked)[/]")
 
+    if spec.reasoning:
+        console.print(f"\n  {spec.reasoning}", style="dim", markup=False)
     console.print()
 
 
 
-def show_diagnosis(result: DiagnosisResult) -> bool:
+def show_diagnosis(result: DiagnosisResult, can_run: bool = True) -> bool:
     """Display an error diagnosis and ask to apply the fix.
 
-    Returns True if the user wants to apply the fix.
+    Returns True if the user wants to apply the fix.  Nothing is asked
+    when there is nothing that could be run.
     """
     if _plain_mode():
-        return _plain_diagnosis(result)
+        return _plain_diagnosis(result, can_run)
 
     from rich.console import Console
     from rich.panel import Panel
@@ -463,17 +475,23 @@ def show_diagnosis(result: DiagnosisResult) -> bool:
             )
         )
 
-        fix = result.fix
-        if "commands" in fix:
-            for cmd in fix["commands"]:
-                console.print(f"  [cyan]→[/] {cmd}")
+        from rich.markup import escape
 
-        if "reasoning" in fix:
-            console.print(f"\n  [dim]{fix['reasoning']}[/]")
+        for title, lines in _diagnosis_sections(result.fix, can_run):
+            if title:
+                console.print(f"\n  [bold]{title}[/]")
+            for line in lines:
+                # A command is never broken over lines: it must read as it runs
+                console.print(f"  {escape(line)}", highlight=False,
+                              soft_wrap=line.startswith("→ "))
 
         console.print()
-        r = console.input("[yellow]Apply fix?[/] [dim]\\[yes/no][/] → ").strip().lower()
-        return r in ("yes", "y", "")
+        if not (can_run and result.fix.get("commands")):
+            return False
+        unverified = result.fix.get("unverified", False)
+        default = "no" if unverified else "yes"
+        r = console.input(f"[yellow]Apply fix?[/] [dim]\\[yes/no, default {default}][/] → ").strip().lower()
+        return r in ("yes", "y") or (r == "" and not unverified)
 
     else:
         console.print(
@@ -484,8 +502,10 @@ def show_diagnosis(result: DiagnosisResult) -> bool:
             )
         )
         if result.suggestions:
+            from rich.markup import escape
+
             for s in result.suggestions:
-                console.print(f"  [dim]→[/] {s}")
+                console.print(f"  [dim]→[/] {escape(s)}", highlight=False)
         if result.resources:
             console.print()
             for r in result.resources:
@@ -963,6 +983,8 @@ def _plain_plan_display(
         for cmd in commands:
             label = cmd.impact.value.upper()
             print(f"    [{label}] {cmd.command}")
+    if spec.reasoning:
+        print(f"\n  {spec.reasoning}")
     print()
 
 
@@ -971,6 +993,7 @@ def _plain_approval(
     commands: list[Command],
     warnings: list[dict[str, Any]] | None = None,
     replacing: str | None = None,
+    default_no: bool = False,
 ) -> bool | str:
     print(f"\n--- Environment Plan ({spec.module}) ---")
     print(f"  Name:     {spec.env_id}")
@@ -995,7 +1018,10 @@ def _plain_approval(
         print(f"\n  {spec.reasoning}")
     print()
     while True:
-        r = input("Proceed? [yes/no/edit/explain] → ").strip().lower()
+        choices = "yes/no/edit/explain" + (", default no" if default_no else "")
+        r = input(f"Proceed? [{choices}] → ").strip().lower()
+        if default_no:
+            r = r or "no"
         if r in ("yes", "y", ""):
             return True
         elif r in ("no", "n"):
@@ -1009,14 +1035,37 @@ def _plain_approval(
             print(f"  Choose yes, no, edit, or explain.")
 
 
-def _plain_diagnosis(result: DiagnosisResult) -> bool:
+def _diagnosis_sections(fix: dict[str, Any], can_run: bool) -> list[tuple[str, list[str]]]:
+    """What a diagnosis says, as (heading, lines) pairs."""
+    sections: list[tuple[str, list[str]]] = []
+    text = fix.get("reasoning") or (fix.get("fix") if isinstance(fix.get("fix"), str) else "")
+    if text:
+        sections.append(("", [text]))
+    commands = fix.get("commands") or []
+    if commands:
+        title = "Proposed:" if can_run else "Command to run yourself:"
+        sections.append((title, [f"→ {c}" for c in commands]))
+    if fix.get("manual"):
+        sections.append(("Run yourself if needed (Shellock never runs these):",
+                         [f"  {c}" for c in fix["manual"]]))
+    if fix.get("docs"):
+        sections.append(("", [f"More: {fix['docs']}"]))
+    return sections
+
+
+def _plain_diagnosis(result: DiagnosisResult, can_run: bool = True) -> bool:
     if result.diagnosed and result.fix:
         print(f"\nDiagnosis ({result.method.value}):")
-        if "commands" in result.fix:
-            for cmd in result.fix["commands"]:
-                print(f"  → {cmd}")
-        r = input("Apply fix? [yes/no] → ").strip().lower()
-        return r in ("yes", "y", "")
+        for title, lines in _diagnosis_sections(result.fix, can_run):
+            if title:
+                print(f"\n{title}")
+            for line in lines:
+                print(f"  {line}")
+        if not (can_run and result.fix.get("commands")):
+            return False
+        unverified = result.fix.get("unverified", False)
+        r = input(f"\nApply fix? [yes/no, default {'no' if unverified else 'yes'}] → ").strip().lower()
+        return r in ("yes", "y") or (r == "" and not unverified)
     else:
         print("\nShellock couldn't diagnose this error.")
         for s in result.suggestions:

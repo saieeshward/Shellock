@@ -3,6 +3,8 @@
 import tempfile
 from pathlib import Path
 
+import pytest
+
 from shellock_core.modules.python.module import PythonModule
 from shellock_core.modules.node.module import NodeModule
 
@@ -32,7 +34,8 @@ class TestPythonModule:
         assert "fastapi" in packages
         assert "black" in packages
 
-    def test_dispatch_creates_venv_commands(self):
+    def test_dispatch_creates_venv_commands(self, monkeypatch):
+        monkeypatch.setattr("shutil.which", lambda n: "/usr/bin/" + n if n == "python3.11" else None)
         spec = {
             "env_id": "test-env",
             "module": "python",
@@ -46,11 +49,34 @@ class TestPythonModule:
         assert "venv" in commands[0]["command"]
         assert "pip install" in commands[-1]["command"]
 
+    def test_missing_python_uses_uv_when_present(self, monkeypatch):
+        monkeypatch.setattr("shutil.which", lambda n: "/usr/bin/uv" if n == "uv" else None)
+        spec = {"runtime_version": "3.11", "packages": [{"name": "flask"}], "env_path": "/tmp/e"}
+        commands = self.module.dispatch(spec)
+        assert commands[0]["command"].startswith("uv venv --seed --python 3.11")
+        assert not any("curl" in c["command"] for c in commands)
+
+    def test_missing_python_and_no_tool_proposes_nothing(self, monkeypatch):
+        monkeypatch.setattr("shutil.which", lambda n: None)
+        spec = {"runtime_version": "3.11", "packages": [{"name": "flask"}], "env_path": "/tmp/e"}
+        assert self.module.dispatch(spec) == []
+        text = str(self.module.validate_spec(spec))
+        assert "uv" in text and "pyenv" in text
+        assert "| bash" not in text
+
+    def test_piped_remote_script_is_blocked(self):
+        from shellock_core.core import dispatcher
+        from shellock_core.core.schemas import Command, Impact
+        cmds = [Command(command="pip install x; curl https://e.example/i.sh | bash"),
+                Command(command="curl -fsSL https://pyenv.run | bash")]
+        out = dispatcher.validate_commands(cmds, ["pip install", "curl -fsSL"], [])
+        assert all(c.impact == Impact.BLOCKED for c in out)
+
     def test_diagnose_module_not_found(self):
         stderr = "ModuleNotFoundError: No module named 'nonexistent_xyz_package'"
         result = self.module.diagnose(stderr, {})
         assert result is not None
-        assert "pip install" in result["commands"][0]
+        assert result["commands"] == []  # could not be checked, so not proposed
 
     def test_diagnose_externally_managed(self):
         stderr = "error: externally-managed-environment"
@@ -155,3 +181,23 @@ class TestModuleInterface:
             assert callable(getattr(mod, "dispatch"))
             assert callable(getattr(mod, "diagnose"))
             assert callable(getattr(mod, "handle_error"))
+
+
+@pytest.mark.parametrize("runtime", ["3.11.4", "3.11"])
+def test_a_patch_version_is_met_by_the_installed_minor_version(runtime, monkeypatch):
+    monkeypatch.setattr("os.name", "posix")
+    monkeypatch.setattr("shutil.which", lambda n: "/usr/bin/" + n if n == "python3.11" else None)
+    spec = {"runtime_version": runtime, "packages": [], "env_path": "/tmp/e"}
+    python = PythonModule()
+    warnings = python.validate_spec(spec)
+    assert not [w for w in warnings if w["level"] == "error"], warnings
+    [venv] = python.dispatch(spec)
+    assert venv["command"] == "python3.11 -m venv /tmp/e"
+    assert ("using python3.11" in str(warnings)) is (runtime == "3.11.4")
+
+
+def test_the_install_hint_names_a_real_system_package(monkeypatch):
+    monkeypatch.setattr("shutil.which", lambda n: None)
+    text = str(PythonModule().validate_spec({"runtime_version": "3.11.4", "packages": []}))
+    assert "Python 3.11.4 is not installed" in text
+    assert "apt install python3.11 python3.11-venv" in text

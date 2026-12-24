@@ -10,13 +10,33 @@ as the first line of defence.
 from __future__ import annotations
 
 import json
+import platform
 import re
 import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
 
+from shellock_core.core.dispatcher import join
 from shellock_core.module_base import ShellockModule
+from shellock_core.modules.python.packages import (
+    COMMON_LOCAL_NAMES,
+    NODE_BUILTINS,
+    NPM_WORDS,
+    is_known,
+    is_local,
+    is_npm_name,
+    unverified_note,
+)
+
+_NEEDED_TO_RUN = {
+    "react": ["react-dom"],
+    "react-native": ["react"],
+    "next": ["react", "react-dom"],
+    "@nestjs/core": ["@nestjs/common", "@nestjs/platform-express", "reflect-metadata", "rxjs"],
+    "@angular/core": ["@angular/common", "@angular/compiler", "@angular/platform-browser",
+                      "rxjs", "zone.js"],
+}
 
 
 class NodeModule(ShellockModule):
@@ -51,8 +71,6 @@ class NodeModule(ShellockModule):
         "node -e",
         "npx",
         "brew install",       # for installing node/nvm on macOS
-        "curl -fsSL",         # for nvm installer
-        "curl -o-",           # for nvm installer (alternate form)
     ]
 
     blocked_patterns = [
@@ -176,62 +194,67 @@ class NodeModule(ShellockModule):
         if version_match:
             runtime = version_match.group(1)
 
-        # Match a use-case template
-        tmpl = match_template(description)
-        if tmpl:
-            pkg_names = {p["name"] for p in tmpl["packages"]}
-            extra_names = self._parse_packages_from_description(description)
-            extra_pkgs = [{"name": p} for p in extra_names if p not in pkg_names]
-            packages = tmpl["packages"] + extra_pkgs
-            reasoning = f"Matched '{tmpl['label']}' template from your description."
+        # Install what is named, plus what a named framework needs to run
+        packages = self._parse_packages_from_description(description)
+        needed = [
+            dep for name in packages for dep in _NEEDED_TO_RUN.get(name, [])
+            if dep not in packages
+        ]
+        needed = [n for n in dict.fromkeys(needed)
+                  if not (n == "react-dom" and "react-native" in packages)]
+        packages += needed
+        if packages:
+            reasoning = "Installing what your description names."
+            if needed:
+                reasoning += f" Added because it is needed to run: {', '.join(needed)}."
         else:
-            extra_names = self._parse_packages_from_description(description)
-            packages = [{"name": p} for p in extra_names]
-            reasoning = f"Parsed from description: '{description}'"
+            reasoning = "Your description names no package, so only the project is initialised."
+
+        # A matching template only supplies ideas; none of them are installed
+        tmpl = match_template(description)
+        suggested = [p["name"] for p in tmpl["packages"] if p["name"] not in packages] if tmpl else []
+        packages = [{"name": n} for n in packages]
 
         return {
             "env_id": env_id,
             "module": "node",
             "runtime_version": runtime,
             "packages": packages,
+            "suggested": suggested,
             "reasoning": reasoning,
         }
 
     def validate_spec(self, spec: dict[str, Any]) -> list[dict[str, Any]]:
         warnings = []
+        if spec.get("suggested"):
+            warnings.append({
+                "level": "info",
+                "message": f"Optional, not installed: {', '.join(spec['suggested'])}",
+            })
         introspection = self.introspect(".")
 
         if not introspection.get("node_available"):
-            install_hint = _node_install_hint()
             warnings.append({
-                "level": "caution",
-                "message": f"Node.js is not installed. Will install it. ({install_hint})",
-                "suggestion": install_hint,
+                "level": "error",
+                "message": (
+                    "Node.js is not installed. Shellock does not install it. "
+                    f"Get it yourself ({_node_install_hint()}), then run init again."
+                ),
             })
         else:
             # Check if a specific Node version is requested
             runtime = spec.get("runtime_version")
-            if runtime:
-                current = introspection.get("node_version", "")
-                # current is like "v20.11.0" — extract major
-                current_major = current.lstrip("v").split(".")[0] if current else ""
-                if current_major and current_major != runtime:
-                    if introspection.get("nvm_available"):
-                        warnings.append({
-                            "level": "caution",
-                            "message": (
-                                f"Node {current} installed, but v{runtime} requested. "
-                                f"Will install Node {runtime} via nvm."
-                            ),
-                        })
-                    else:
-                        warnings.append({
-                            "level": "caution",
-                            "message": (
-                                f"Node {current} installed, but v{runtime} requested. "
-                                f"Will install nvm, then Node {runtime}."
-                            ),
-                        })
+            current = introspection.get("node_version") or ""
+            current_major = current.lstrip("v").split(".")[0]
+            if runtime and current_major and current_major != runtime:
+                warnings.append({
+                    "level": "caution",
+                    "message": (
+                        f"Node {current} installed, but v{runtime} requested. "
+                        f"Shellock will use {current}; switch yourself first "
+                        f"(for example: nvm install {runtime})."
+                    ),
+                })
 
         return warnings
 
@@ -261,11 +284,12 @@ class NodeModule(ShellockModule):
                 else:
                     pkg_names.append(str(p))
 
+            quoted = join(pkg_names)
             commands.append({
-                "command": f"npm install {' '.join(pkg_names)}",
+                "command": f"npm install {quoted}",
                 "impact": "safe",
                 "description": f"Install: {', '.join(pkg_names)}",
-                "rollback_command": f"npm uninstall {' '.join(pkg_names)}",
+                "rollback_command": f"npm uninstall {quoted}",
             })
 
         return commands
@@ -281,17 +305,26 @@ class NodeModule(ShellockModule):
                 "reasoning": "Peer dependency conflict. Using --legacy-peer-deps to resolve.",
             }
 
+        port = re.search(r"EADDRINUSE[^\n]*?:(\d{2,5})\b", stderr)
+        if port:
+            number = port.group(1)
+            return {
+                "action": "configure",
+                "commands": [],
+                "reasoning": (
+                    f"Port {number} is already in use. Stop the program that has it, or "
+                    "start your server on another port."
+                ),
+                "manual": [f"lsof -i :{number}     # shows which program has it",
+                           f"PORT={int(number) + 1} npm start   # if your app reads PORT"],
+            }
+
         # Module not found
-        match = re.search(r"Cannot find module ['\"](\S+)['\"]", stderr)
+        match = re.search(r"Cannot find (?:module|package) ['\"]([^'\"]+)['\"]", stderr)
         if match:
-            module_name = match.group(1)
-            if not module_name.startswith("."):
-                return {
-                    "action": "install",
-                    "package": module_name,
-                    "commands": [f"npm install {module_name}"],
-                    "reasoning": f"Module '{module_name}' not found. Installing it.",
-                }
+            found = self._diagnose_missing_module(match.group(1), context)
+            if found:
+                return found
 
         # ENOENT — file not found (usually missing package.json)
         if "ENOENT" in stderr and "package.json" in stderr:
@@ -325,56 +358,87 @@ class NodeModule(ShellockModule):
 
     # ── Private ─────────────────────────────────────────────────
 
-    def _parse_packages_from_description(self, description: str) -> list[str]:
-        known_packages = {
-            "react", "next", "vue", "angular", "svelte",
-            "express", "fastify", "koa", "nestjs", "hapi",
-            "typescript", "ts-node", "tsx",
-            "eslint", "prettier", "jest", "vitest", "mocha",
-            "webpack", "vite", "rollup", "esbuild", "turbo",
-            "tailwindcss", "sass", "less",
-            "axios", "node-fetch", "got",
-            "mongoose", "prisma", "sequelize", "typeorm",
-            "nodemon", "pm2", "dotenv",
-            "socket.io", "ws",
-            "zod", "joi", "yup",
+    def _diagnose_missing_module(self, name: str, context: dict[str, Any]) -> dict[str, Any] | None:
+        """Relative paths are left to the patterns; only real packages are proposed."""
+        if name.startswith("."):
+            return None
+        advice = {"action": "configure", "commands": []}
+        if name.startswith("node:") or name.split("/")[0] in NODE_BUILTINS:
+            return {**advice, "reasoning": (
+                f"'{name}' is built into Node.js, so there is nothing to install. "
+                "Check your Node version with: node --version")}
+        parts = name.split("/")
+        package = "/".join(parts[:2]) if name.startswith("@") else parts[0]
+        own = (
+            name.startswith(("/", "@/", "~", "#"))
+            or re.match(r"[A-Za-z]:[\\/]", name)
+            or package.lower() in COMMON_LOCAL_NAMES
+            or is_local(package, context.get("project_path") or ".")
+        )
+        if own or not is_npm_name(package):
+            return {**advice, "reasoning": (
+                f"'{name}' looks like one of your own files or a path alias, so nothing "
+                "is installed. Check the path; a file of your own is imported with "
+                "'./' in front.")}
+        result = {
+            "action": "install",
+            "package": package,
+            "commands": [f"npm install {package}"],
+            "reasoning": f"Module '{package}' is not installed in this project.",
         }
+        if not is_known(package, "node"):
+            result["unverified"] = True
+            result["reasoning"] += " " + unverified_note([package], "node")
+        return result
 
+    def _parse_packages_from_description(self, description: str) -> list[str]:
+        """The packages a natural-language description names, in order."""
         # Aliases: common user terms → actual package names
         aliases = {
             "next.js": "next",
             "nextjs": "next",
+            "react.js": "react",
+            "reactjs": "react",
+            "vue.js": "vue",
+            "vuejs": "vue",
+            "express.js": "express",
             "tailwind": "tailwindcss",
-            "nest": "nestjs",
+            "nest": "@nestjs/core",
+            "nestjs": "@nestjs/core",
+            "nest.js": "@nestjs/core",
+            "angular": "@angular/core",
+            "hapi": "@hapi/hapi",
             "socket": "socket.io",
+            "mongo": "mongodb",
+            "postgres": "pg",
+            "postgresql": "pg",
+            "jwt": "jsonwebtoken",
+            "telegram": "telegraf",
+            "discord": "discord.js",
         }
 
-        words = re.findall(r'[\w.-]+', description.lower())
+        text = description.lower().replace("react native", "react-native react")
+        text = re.sub(r"(?<![\w.])\.env\b", " dotenv ", text)
+        text = re.sub(r"\bmern\b", " mongodb express react ", text)
         found = []
-        for word in words:
-            if word in known_packages:
-                found.append(word)
-            elif word in aliases:
-                found.append(aliases[word])
+        for word in re.findall(r"[\w.-]+", text):
+            word = word.strip(".-")
+            if word in NPM_WORDS or word in aliases:
+                found.append(aliases.get(word, word))
 
-        return found if found else []
+        return list(dict.fromkeys(found))
 
 
 # ── Module-level helpers ─────────────────────────────────────
 
 
 def _node_install_hint() -> str:
-    """Return a human-readable hint for installing Node.js on this platform."""
-    import platform as _platform
-    system = _platform.system().lower()
-    if system == "darwin":
-        if shutil.which("brew"):
-            return "brew install node"
-        return "Install via nvm: curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.7/install.sh | bash && nvm install --lts"
-    elif system == "linux":
-        if shutil.which("apt"):
-            return "sudo apt install nodejs npm"
-        if shutil.which("dnf") or shutil.which("yum"):
-            return "sudo dnf install nodejs npm"
-        return "Install via nvm: curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.7/install.sh | bash && nvm install --lts"
+    """Say how the user can get Node.js on this platform; Shellock does not install it."""
+    system = platform.system().lower()
+    if system == "darwin" and shutil.which("brew"):
+        return "brew install node"
+    if system == "linux" and shutil.which("apt"):
+        return "sudo apt install nodejs npm"
+    if system == "linux" and (shutil.which("dnf") or shutil.which("yum")):
+        return "sudo dnf install nodejs npm"
     return "See https://nodejs.org/en/download/"

@@ -18,14 +18,37 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shlex
 import subprocess
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 from shellock_core.core.schemas import Command, Impact
 
 logger = logging.getLogger(__name__)
+
+# Never run for any module: a script fetched from the network and piped to a shell.
+ALWAYS_BLOCKED = [r"\b(curl|wget)\b[^\n]*\|\s*(sudo\s+)?(ba|z|da)?sh\b"]
+
+
+# What both cmd.exe and a Windows program take exactly as written
+_WINDOWS_PLAIN = re.compile(r"[\w.:/\\\[\]@+~,=-]+")
+# The first word of a command, where part of it may be quoted and hold spaces
+_PROGRAM = re.compile(r"""(?:"[^"]*"|'[^']*'|[^\s"'])+""")
+
+
+def quote(word: str) -> str:
+    """Quote one word for the shell that will run the command."""
+    if os.name != "nt":
+        return shlex.quote(word)
+    if _WINDOWS_PLAIN.fullmatch(word):
+        return word
+    # cmd.exe has no single quotes; a Windows path cannot hold a double one
+    return '"' + word.replace('"', "") + '"'
+
+
+def join(words: list[str]) -> str:
+    return " ".join(quote(word) for word in words)
 
 
 @dataclass
@@ -65,7 +88,7 @@ class DispatchResult:
 
 def validate_commands(
     commands: list[Command],
-    allowed_commands: list[str],
+    allowed_commands: list[str | re.Pattern[str]],
     blocked_patterns: list[str],
 ) -> list[Command]:
     """Check commands against module allowlist and blocked patterns.
@@ -78,7 +101,7 @@ def validate_commands(
     for cmd in commands:
         # Check blocked patterns first (hard reject)
         blocked = False
-        for pattern in blocked_patterns:
+        for pattern in ALWAYS_BLOCKED + list(blocked_patterns):
             if re.search(pattern, cmd.command):
                 logger.warning("BLOCKED: '%s' matches blocked pattern '%s'", cmd.command, pattern)
                 validated.append(Command(
@@ -98,16 +121,21 @@ def validate_commands(
         allowed = False
         cmd_str = cmd.command.strip()
         for prefix in allowed_commands:
+            # A pattern has to match the whole command, not just its start
+            if isinstance(prefix, re.Pattern):
+                if prefix.fullmatch(cmd_str):
+                    allowed = True
+                    break
+                continue
             if cmd_str.startswith(prefix):
                 allowed = True
                 break
             # Check if the basename of the first token matches
             # e.g. "/path/to/bin/pip install foo" → "pip install foo"
-            parts = cmd_str.split(None, 1)
-            if parts:
-                basename_cmd = Path(parts[0]).name
-                rest = parts[1] if len(parts) > 1 else ""
-                normalized = f"{basename_cmd} {rest}".strip()
+            program = _PROGRAM.match(cmd_str)
+            if program:
+                basename_cmd = re.split(r"[\\/]", program.group())[-1].strip("\"'")
+                normalized = f"{basename_cmd}{cmd_str[program.end():]}"
                 if normalized.startswith(prefix):
                     allowed = True
                     break
@@ -258,7 +286,8 @@ def _run_command(
                 # Stream live to terminal (dimmed)
                 try:
                     from rich.console import Console
-                    Console().print(f"    [dim]{line.rstrip()}[/]")
+                    from rich.markup import escape
+                    Console().print(f"    [dim]{escape(line.rstrip())}[/]")
                 except ImportError:
                     print(f"    {line.rstrip()}")
 
@@ -301,7 +330,8 @@ def _show_progress(step: int, total: int, description: str) -> None:
     """Show execution progress."""
     try:
         from rich.console import Console
-        Console().print(f"  [dim][{step}/{total}][/] {description}...", end="")
+        from rich.markup import escape
+        Console().print(f"  [dim]\\[{step}/{total}][/] {escape(description)}...", end="")
     except ImportError:
         print(f"  [{step}/{total}] {description}...", end="")
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 from pathlib import Path
 from typing import Optional
 
@@ -50,7 +51,7 @@ def _sanitize_env_id(raw: str) -> str:
     sanitized = raw.strip().lower()
     sanitized = re.sub(r"[^a-z0-9._-]", "-", sanitized)  # replace non-safe chars
     sanitized = re.sub(r"-{2,}", "-", sanitized)          # collapse multiple hyphens
-    sanitized = sanitized.strip("-")                       # no leading/trailing hyphens
+    sanitized = sanitized.strip("-.")  # "." or ".." would name a folder above
     return sanitized or "shellock-env"
 
 
@@ -88,14 +89,23 @@ def _activate_env(env_name: str, env_path: str) -> None:
         pass
 
 
+def _env_pip(env_path: str) -> Path:
+    """Where a Python environment keeps its own pip."""
+    windows = os.name == "nt"
+    return Path(env_path) / ("Scripts" if windows else "bin") / ("pip.exe" if windows else "pip")
+
+
 def _check_conflicts(spec: "EnvSpec", module: "ShellockModule") -> str | None:
     """Run a quick conflict pre-detection before install."""
     import subprocess
-    if module.name == "python" and spec.packages:
+    # A dry run can still build packages, so it too uses only the environment's
+    # pip: before that exists there is no check
+    if (module.name == "python" and spec.packages and spec.env_path
+            and _env_pip(spec.env_path).exists()):
         pkg_names = [p.to_install_string() for p in spec.packages]
         try:
             result = subprocess.run(
-                ["pip", "install", "--dry-run", "--report", "-", *pkg_names],
+                [str(_env_pip(spec.env_path)), "install", "--dry-run", "--report", "-", *pkg_names],
                 capture_output=True, text=True, timeout=30,
             )
             if result.returncode != 0 and "conflict" in result.stderr.lower():
@@ -139,6 +149,13 @@ def init(
     from shellock_core.core import adaptive, context, dispatcher, registry, ui
     from shellock_core.core.llm import LLMClient
     from shellock_core.core.module_loader import detect_modules, get_module
+    from shellock_core.modules.python.module import _clean_runtime as plain_version
+    from shellock_core.modules.python.packages import (
+        bare_name,
+        is_known,
+        screen_packages,
+        unverified_note,
+    )
     from shellock_core.core.schemas import (
         ActionType,
         Command,
@@ -199,6 +216,7 @@ def init(
     }
 
     # Generate spec (LLM or template)
+    llm_wrote_spec = False
     if template:
         spec_dict = active_module.build_spec(description, full_context)
     else:
@@ -239,6 +257,7 @@ def init(
                 ui.show_info("Falling back to template mode...")
                 spec_dict = active_module.build_spec(description, full_context)
             else:
+                llm_wrote_spec = True
                 # Generate a focused, memorable name (overrides the spec's env_id)
                 if not name:
                     pkg_names = [
@@ -258,6 +277,24 @@ def init(
                 ui.show_info("No LLM available — using template mode.")
             spec_dict = active_module.build_spec(description, full_context)
 
+    # Package names written by the AI pass the same checks as the ones in fix
+    screened_notes: list[str] = []
+    left_out = False  # a package the AI asked for is not in the plan
+    if llm_wrote_spec:
+        # From the AI only package names are acted on: hooks are commands, and a
+        # variable or a path can change what a command does
+        dropped = [label for key, label in (("post_hooks", "post-install hooks"),
+                                            ("env_vars", "environment variables"),
+                                            ("env_path", "environment path"))
+                   if spec_dict.pop(key, None)]
+        # Kept in the spec, and later written into Dockerfiles and CI files
+        spec_dict["runtime_version"] = plain_version(spec_dict.get("runtime_version"))
+        spec_dict["packages"], screened_notes = screen_packages(
+            spec_dict.get("packages", []), cwd, active_module.name)
+        left_out = bool(screened_notes)
+        if dropped:
+            screened_notes.append(f"Left out from the AI's answer: {', '.join(dropped)}.")
+
     # Build the EnvSpec
     try:
         if name:
@@ -267,7 +304,7 @@ def init(
             # Sanitize LLM-generated env_id too
             spec_dict["env_id"] = _sanitize_env_id(spec_dict.get("env_id", "shellock-env"))
             # Let the user rename before showing the approval screen
-            if not yes:
+            if not yes and not dry_run:
                 ui.show_info(f"Environment name: {spec_dict['env_id']}")
                 try:
                     from rich.console import Console as _Con
@@ -296,6 +333,16 @@ def init(
     except Exception as e:
         ui.show_error(f"Invalid spec: {e}")
         raise typer.Exit(1)
+
+    # Names only the AI vouches for, or a package lost: the plan then defaults to no
+    ai_names = ([bare_name(p.name, active_module.name) for p in spec.packages]
+                if llm_wrote_spec else [])
+    unverified = [n for n in ai_names if not is_known(n, active_module.name)]
+
+    def unverified_warnings(names: list[str]) -> list[dict[str, str]]:
+        if not names:
+            return []
+        return [{"level": "caution", "message": unverified_note(names, active_module.name)}]
 
     # Axis 1: Suggest tools from user preferences
     current_pkg_names = [p.name for p in spec.packages]
@@ -335,6 +382,8 @@ def init(
 
     # Validate spec against system reality
     warnings = active_module.validate_spec(spec.model_dump())
+    warnings += [{"level": "caution", "message": note} for note in screened_notes]
+    warnings += unverified_warnings(unverified)
 
     # Generate commands from module (needed for unified approval screen)
     commands = active_module.dispatch(spec.model_dump())
@@ -350,16 +399,34 @@ def init(
         active_module.blocked_patterns,
     )
 
+    # A tool that is needed is missing (Python, Node): say why and stop
+    missing = any(w.get("level") == "error" for w in warnings)
+    if not validated or (missing and not dry_run):
+        for w in warnings:
+            ui.show_warning(w.get("message", ""))
+        if missing:
+            ui.show_error("Nothing was run.")
+            raise typer.Exit(1)
+        ui.show_info("Nothing to run.")
+        raise typer.Exit(0)
+
     # Single approval screen: spec + commands together (loop for edit/explain)
     if yes or dry_run:
         ui.show_plan_preview(spec, validated, warnings, replacing=replacing_summary)
         if dry_run:
             ui.show_info("Dry run — no changes made.")
             return
+        if unverified or left_out:
+            ui.show_error(
+                "Nothing was run: --yes does not approve a plan with unverified or "
+                "left-out packages. Run init without --yes to decide."
+            )
+            raise typer.Exit(1)
         approved = True
     else:
         while True:
-            result = ui.show_approval(spec, validated, warnings, replacing=replacing_summary)
+            result = ui.show_approval(spec, validated, warnings, replacing=replacing_summary,
+                                      default_no=bool(unverified) or left_out)
             if result is True:
                 approved = True
                 break
@@ -369,7 +436,12 @@ def init(
             elif result == "edit":
                 spec = ui.prompt_edit_spec(spec)
                 # Re-validate and re-generate commands after editing
+                # by bare name: edit splits a version or extras off the name
+                kept = {bare_name(p.name, active_module.name).lower() for p in spec.packages}
+                unverified = [n for n in unverified if n.lower() in kept]
                 warnings = active_module.validate_spec(spec.model_dump())
+                warnings += [{"level": "caution", "message": note} for note in screened_notes]
+                warnings += unverified_warnings(unverified)
                 commands = active_module.dispatch(spec.model_dump())
                 command_objects = [
                     Command.model_validate(c) if isinstance(c, dict) else Command(command=str(c))
@@ -461,6 +533,82 @@ def init(
 
 # ── fix ─────────────────────────────────────────────────────────
 
+# npm's own report can hold a Python traceback (node-gyp runs Python)
+_NPM_REPORT = re.compile(r"\b(?:npm|gyp) (?:ERR!|error\b)")
+# Only Python prints these, whatever words the rest of the message has
+_SURELY_PYTHON = re.compile(r"Traceback \(most recent|ImportError")
+_NODE_ERROR = re.compile(
+    r"\bnpm\b|node_modules|\bNode\.js\b|Cannot find (module|package)|\bERR_[A-Z_]+"
+    r"|EADDRINUSE|\bgyp\b|import statement outside a module|digital envelope|ERESOLVE"
+    r"|\.[mc]?[jt]sx?:\d+"
+)
+_PYTHON_ERROR = re.compile(
+    r"Traceback \(most recent|ImportError|\bpip\d?\b|externally-managed|Python\.h|pg_config"
+    r"|\.py\b|\bpython\d?\b|requirement|Visual C\+\+|\bwheels?\b"
+)
+
+
+def _module_for_error(error_text: str, cwd: str, default: str | None) -> str:
+    """Pick the module from the error itself, then from the project."""
+    if "No module named" in error_text:
+        return "python"
+    if _NPM_REPORT.search(error_text):
+        return "node"
+    if _SURELY_PYTHON.search(error_text):
+        return "python"
+    if _NODE_ERROR.search(error_text):
+        return "node"
+    if _PYTHON_ERROR.search(error_text):
+        return "python"
+    if default:
+        return default
+    from shellock_core.core.module_loader import detect_modules
+
+    detected = detect_modules(cwd)
+    return detected[0].name if detected else "python"
+
+
+# pip however it is spelt, at the start of a command
+_PIP_PROGRAM = re.compile(
+    r"""^["']?(?:[^\s"']*[\\/])?(?:pip[\d.]*(?:\.exe)?|python[\d.]*(?:\.exe)?["']?\s+-m\s+pip)(?=["'\s]|$)"""
+)
+
+
+# A requirement for pip itself among the arguments
+_CHANGES_PIP = re.compile(r"""\s"?pip(?=["<>=!~\[\s]|$)""", re.IGNORECASE)
+
+
+def _env_commands(commands: list[str], spec: "EnvSpec | None", module_name: str) -> list[str] | None:
+    """The commands as Shellock may run them here, or None if it may not.
+
+    pip only ever runs from the project's own Python environment.
+    """
+    if spec is None:
+        return None
+    pip_commands = [c for c in commands if _PIP_PROGRAM.match(c)]
+    if not pip_commands:
+        return commands
+    # Only a plain "pip ..." can be pointed at the environment; any other form
+    # could run a pip from somewhere else
+    if not all(c.startswith("pip ") for c in pip_commands):
+        return None
+    if spec.module != "python" or not spec.env_path:
+        return None
+    pip = _env_pip(spec.env_path)
+    if not pip.exists():
+        return None
+    from shellock_core.core.dispatcher import quote
+
+    def in_environment(command: str) -> str:
+        if not command.startswith("pip "):
+            return command
+        # On Windows pip.exe refuses to replace itself
+        if os.name == "nt" and _CHANGES_PIP.search(command):
+            return f"{quote(str(pip.with_name('python.exe')))} -m pip {command[4:]}"
+        return f"{quote(str(pip))} {command[4:]}"
+
+    return [in_environment(c) for c in commands]
+
 
 @app.command()
 def fix(
@@ -472,31 +620,23 @@ def fix(
     from shellock_core.core import adaptive, context, dispatcher, registry, ui
     from shellock_core.core.llm import LLMClient
     from shellock_core.core.module_loader import get_module
+    from shellock_core.modules.python.packages import screen_fix
     from shellock_core.core.schemas import (
         ActionType,
         Command,
         DiagnosisMethod,
         DiagnosisResult,
+        Impact,
         LLMTier,
     )
 
-    _check_onboarding()
-
     cwd = os.getcwd()
-    config = registry.load_config()
 
-    # Get the active spec to know which module to use
+    # Diagnosing needs no environment; running a fix does
     spec = registry.load_spec(cwd)
-    if spec is None:
-        ui.show_error("No Shellock environment found in this directory.")
-        ui.show_info("Run 'shellock init' first.")
-        raise typer.Exit(1)
-
-    try:
-        active_module = get_module(spec.module)
-    except Exception:
-        ui.show_error(f"Module '{spec.module}' not available.")
-        raise typer.Exit(1)
+    if spec is not None:
+        _check_onboarding()
+    config = registry.load_config()
 
     # If no error text provided, check last action for stored stderr
     if error_text is None:
@@ -514,6 +654,13 @@ def fix(
             ui.show_error("No recent failure found. Provide the error text.")
             ui.show_info("Usage: shellock fix \"error message here\"")
             raise typer.Exit(1)
+
+    module_name = _module_for_error(error_text, cwd, spec.module if spec else None)
+    try:
+        active_module = get_module(module_name)
+    except Exception:
+        ui.show_error(f"Module '{module_name}' not available.")
+        raise typer.Exit(1)
 
     # Error fingerprinting
     fingerprint = registry.fingerprint_error(error_text)
@@ -540,6 +687,8 @@ def fix(
         "system": sys_context.model_dump(),
         "project": context.detect_project_context(cwd),
         "introspection": active_module.introspect(cwd),
+        "project_path": cwd,
+        "env_path": spec.env_path if spec and spec.module == module_name else None,
         "recent_actions": registry.get_recent_actions(cwd),
         "caused_by": caused_by,
         "occurrence_count": occurrence_count,
@@ -550,6 +699,8 @@ def fix(
     # Layer 0: Learned fixes — cross-project knowledge base (fastest)
     learned_fix = adaptive.check_learned_fix(fingerprint)
     if learned_fix:
+        learned_fix = screen_fix(learned_fix, module_name, cwd)
+    if learned_fix and learned_fix["commands"]:
         diagnosis = DiagnosisResult(
             diagnosed=True,
             method=DiagnosisMethod.KNOWLEDGE_BASE,
@@ -596,7 +747,7 @@ def fix(
                 diagnosis = DiagnosisResult(
                     diagnosed=True,
                     method=DiagnosisMethod.LLM,
-                    fix=llm_result.get("fix"),
+                    fix=screen_fix(llm_result.get("fix") or {}, module_name, cwd),
                     error_fingerprint=fingerprint,
                 )
         else:
@@ -617,61 +768,72 @@ def fix(
         )
 
     # Show diagnosis and ask to apply
-    should_apply = ui.show_diagnosis(diagnosis)
+    proposed = (diagnosis.fix or {}).get("commands") or []
+    runnable = _env_commands(proposed, spec, module_name) if proposed else None
+    # What is shown before asking is what will run; the record keeps the plain form
+    shown = diagnosis
+    if runnable is not None:
+        shown = diagnosis.model_copy(update={"fix": {**diagnosis.fix, "commands": runnable}})
+    should_apply = ui.show_diagnosis(shown, can_run=runnable is not None)
 
-    if should_apply and diagnosis.fix:
-        fix_commands = diagnosis.fix.get("commands", [])
-        if fix_commands:
-            # Snapshot before applying fix
-            if spec.env_path:
-                snap = registry.save_snapshot(spec.env_path, label="pre-fix")
-                if snap:
-                    ui.show_info(f"Snapshot saved: {snap.name}")
+    if should_apply:
+        fix_commands = runnable
+        # Snapshot before applying fix
+        if spec.env_path:
+            snap = registry.save_snapshot(spec.env_path, label="pre-fix")
+            if snap:
+                ui.show_info(f"Snapshot saved: {snap.name}")
 
-            command_objects = [Command(command=c, description="fix command") for c in fix_commands]
-            validated = dispatcher.validate_commands(
-                command_objects,
-                active_module.allowed_commands,
-                active_module.blocked_patterns,
-            )
+        command_objects = [Command(command=c, description="fix command") for c in fix_commands]
+        validated = dispatcher.validate_commands(
+            command_objects,
+            active_module.allowed_commands,
+            active_module.blocked_patterns,
+        )
 
-            result = dispatcher.execute_commands(validated, cwd=cwd)
+        if all(c.impact == Impact.BLOCKED for c in validated):
+            ui.show_error("Every proposed command was blocked by the safety rules. Nothing was run.")
+            raise typer.Exit(1)
 
-            # Derive rollback commands: pip install X → pip uninstall -y X
-            fix_rollback_cmds = []
-            for cmd_str in fix_commands:
-                m = re.match(r'^(.*?\bpip\d*(?:\.exe)?)\s+install\s+(.+)$', cmd_str.strip())
-                if m:
-                    pip_exe, pkgs = m.group(1), m.group(2)
-                    fix_rollback_cmds.append(f"{pip_exe} uninstall -y {pkgs}")
+        result = dispatcher.execute_commands(validated, cwd=cwd)
 
-            registry.record_action(
-                project_path=cwd,
-                action_type=ActionType.FIX,
-                commands_run=[r.command for r in result.results],
-                rollback_commands=fix_rollback_cmds,
-                result="success" if result.all_succeeded else "failed",
-                trigger_error=error_text[:200],
-                error_fingerprint=fingerprint,
-                fix_applied=diagnosis.fix,
-                caused_by=caused_by,
-                diagnosis_method=diagnosis.method,
-            )
+        # Derive rollback commands: pip install X → pip uninstall -y X
+        fix_rollback_cmds = []
+        for cmd_str in fix_commands:
+            m = re.match(r'^(.*?\bpip\d*(?:\.exe)?["\']?)\s+install\s+(.+)$', cmd_str.strip())
+            if m:
+                pip_exe, pkgs = m.group(1), m.group(2)
+                fix_rollback_cmds.append(f"{pip_exe} uninstall -y {pkgs}")
 
-            if result.all_succeeded:
-                # Save to global learned fixes knowledge base
-                registry.save_learned_fix(fingerprint, diagnosis.fix, error_text[:120])
-                ui.show_success("Fix applied successfully")
-            else:
-                ui.show_error("Fix failed. Check the output above.")
-                raise typer.Exit(1)
+        registry.record_action(
+            project_path=cwd,
+            action_type=ActionType.FIX,
+            commands_run=[r.command for r in result.results],
+            rollback_commands=fix_rollback_cmds,
+            result="success" if result.all_succeeded else "failed",
+            trigger_error=error_text[:200],
+            error_fingerprint=fingerprint,
+            fix_applied=diagnosis.fix,
+            caused_by=caused_by,
+            diagnosis_method=diagnosis.method,
+        )
+
+        if result.all_succeeded:
+            # Save to global learned fixes knowledge base
+            registry.save_learned_fix(fingerprint, diagnosis.fix, error_text[:120])
+            ui.show_success("Fix applied successfully")
         else:
-            ui.show_error("Fix was diagnosed but contained no commands to run.")
+            ui.show_error("Fix failed. Check the output above.")
             raise typer.Exit(1)
     elif not diagnosis.diagnosed:
         # show_diagnosis already displayed the "couldn't diagnose" panel
         raise typer.Exit(1)
-    else:
+    elif proposed and runnable is None:
+        ui.show_info(
+            "Nothing was run: there is no Shellock environment here to run it in. "
+            "Run it yourself inside your project's environment."
+        )
+    elif proposed:
         ui.show_info("Fix not applied.")
 
 
@@ -1153,13 +1315,12 @@ def dockerfile(
 
     lines = []
     if spec.module == "python":
-        py_ver = spec.runtime_version or "3.11"
+        py_ver = _file_python(spec)
         lines.append(f"FROM python:{py_ver}-slim")
         lines.append("WORKDIR /app")
         lines.append("COPY . .")
         if spec.packages:
-            pkgs = " ".join(p.to_install_string() for p in spec.packages)
-            lines.append(f"RUN pip install --no-cache-dir {pkgs}")
+            lines.append(f"RUN pip install --no-cache-dir {_file_packages(spec)}")
         for key, val in spec.env_vars.items():
             lines.append(f"ENV {key}={val}")
         lines.append('CMD ["python", "app.py"]')
@@ -1212,11 +1373,23 @@ def ci(
     ui.show_success(f"Generated {out_path}")
 
 
+def _file_python(spec: "EnvSpec") -> str:
+    """The Python version as it may be written into a generated file."""
+    from shellock_core.modules.python.module import _clean_runtime
+
+    return _clean_runtime(spec.runtime_version) or "3.11"
+
+
+def _file_packages(spec: "EnvSpec") -> str:
+    """The packages for a command line in a generated file, which sh will run."""
+    return " ".join(shlex.quote(p.to_install_string()) for p in spec.packages)
+
+
 def _generate_github_ci(spec: "EnvSpec") -> str:
     """Generate a GitHub Actions CI workflow."""
     if spec.module == "python":
-        py_ver = spec.runtime_version or "3.11"
-        pkgs = " ".join(p.to_install_string() for p in spec.packages) if spec.packages else ""
+        py_ver = _file_python(spec)
+        pkgs = _file_packages(spec)
         return f"""name: CI
 on: [push, pull_request]
 jobs:
@@ -1250,8 +1423,8 @@ jobs:
 def _generate_gitlab_ci(spec: "EnvSpec") -> str:
     """Generate a GitLab CI config."""
     if spec.module == "python":
-        py_ver = spec.runtime_version or "3.11"
-        pkgs = " ".join(p.to_install_string() for p in spec.packages) if spec.packages else ""
+        py_ver = _file_python(spec)
+        pkgs = _file_packages(spec)
         return f"""image: python:{py_ver}
 
 test:

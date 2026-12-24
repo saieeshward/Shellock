@@ -1,13 +1,38 @@
 [
   {
+    "match": "Python\\.h: No such file or directory",
+    "fix": "A package is being compiled and the Python headers (Python.h) are missing. Install them for your Python version, then retry. A newer package version with a ready-made wheel also avoids compiling.",
+    "manual": [
+      "sudo apt install python3-dev build-essential     # Debian/Ubuntu",
+      "sudo dnf install python3-devel gcc               # Fedora"
+    ]
+  },
+  {
+    "match": "pg_config executable not found",
+    "fix": "psycopg2 is being compiled and cannot find PostgreSQL's pg_config. The simplest way out is the ready-built package psycopg2-binary; to compile psycopg2, install the PostgreSQL client headers.",
+    "manual": [
+      "pip install psycopg2-binary",
+      "sudo apt install libpq-dev     # Debian/Ubuntu",
+      "sudo dnf install libpq-devel   # Fedora",
+      "brew install libpq             # macOS"
+    ]
+  },
+  {
+    "match": "Microsoft Visual C\\+\\+ \\d+(\\.\\d+)? or greater is required",
+    "fix": "A package is being compiled and Windows has no C++ compiler. Install the Microsoft C++ Build Tools (choose 'Desktop development with C++'), then retry. A Python version for which the package ships a wheel also avoids this.",
+    "docs": "https://visualstudio.microsoft.com/visual-cpp-build-tools/"
+  },
+  {
+    "match": "Address already in use",
+    "fix": "Another program is already listening on that port. Stop it, or start your server on another port.",
+    "manual": [
+      "lsof -i :<port>     # shows which program has it"
+    ]
+  },
+  {
     "match": "externally-managed-environment",
     "fix": "System Python is externally managed (PEP 668). Create a virtual environment: python3 -m venv .venv && source .venv/bin/activate",
     "docs": "https://peps.python.org/pep-0668/"
-  },
-  {
-    "match": "No module named '(\\w+)'",
-    "fix": "Package not installed. Run: pip install {module}",
-    "extract": "No module named '(\\w+)'"
   },
   {
     "match": "pip's dependency resolver does not currently",
@@ -45,7 +70,7 @@
   },
   {
     "match": "ImportError: cannot import name",
-    "fix": "Import error — the package is installed but the specific name doesn't exist. This often means a version mismatch. Try upgrading: pip install --upgrade package-name",
+    "fix": "Import error \u2014 the package is installed but the specific name doesn't exist. This often means a version mismatch. Try upgrading: pip install --upgrade package-name",
     "extract": "cannot import name '(\\w+)' from '(\\w+)'"
   },
   {

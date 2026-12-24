@@ -12,6 +12,7 @@ from __future__ import annotations
 import difflib
 import importlib.metadata
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -20,7 +21,17 @@ import sysconfig
 from pathlib import Path
 from typing import Any
 
+from shellock_core.core.dispatcher import quote
 from shellock_core.module_base import ShellockModule
+from shellock_core.modules.python import packages
+
+
+# One shell word, as a path is written in a command built here
+_PATH_WORD = r"""(?:'[^']*'|"'"|"[^"$`\\]*"|[\w./~:@+,=-])+"""
+# The whole command must be this: an environment prefix can precede anything
+_PYENV_VENV = re.compile(
+    r"PYENV_VERSION=\d+(\.\d+){0,2} pyenv exec python -m venv " + _PATH_WORD
+)
 
 
 class PythonModule(ShellockModule):
@@ -49,11 +60,13 @@ class PythonModule(ShellockModule):
         "python3.",           # matches python3.11, python3.12, etc.
         "pip.exe install",
         "pip.exe uninstall",
+        "python.exe -m pip install",  # Windows: pip cannot replace itself
         "pyenv install",
         "pyenv local",
         "pyenv global",
+        "uv venv",
+        _PYENV_VENV,          # pyenv exec with a chosen version
         "brew install",       # for installing pyenv/tools on macOS
-        "curl -fsSL",         # for installer scripts (pyenv on Linux)
         "source",             # for venv activation hints
     ]
 
@@ -160,26 +173,34 @@ class PythonModule(ShellockModule):
         if version_match:
             runtime = version_match.group(1)
 
-        # Match a use-case template
-        tmpl = match_template(description)
-        if tmpl:
-            # Start from template packages, then merge any explicitly named extras
-            pkg_names = {p["name"] for p in tmpl["packages"]}
-            extra_names = self._parse_packages_from_description(description)
-            extra_pkgs = [{"name": p} for p in extra_names if p not in pkg_names]
-            packages = tmpl["packages"] + extra_pkgs
-            reasoning = f"Matched '{tmpl['label']}' template from your description."
+        # Install what is named, plus what a named framework needs to run
+        packages = self._parse_packages_from_description(description)
+        needed = [
+            dep for name in packages for dep in _NEEDED_TO_RUN.get(name, [])
+            if dep not in packages
+        ]
+        packages += needed
+        if packages:
+            reasoning = "Installing what your description names."
+            if needed:
+                reasoning += f" Added because it is needed to run: {', '.join(needed)}."
         else:
-            # Fallback: keyword scan only
-            extra_names = self._parse_packages_from_description(description)
-            packages = [{"name": p} for p in extra_names]
-            reasoning = f"Parsed from description: '{description}'"
+            reasoning = "Your description names no package, so only the environment is created."
+
+        # A matching template only supplies ideas; none of them are installed
+        tmpl = match_template(description)
+        suggested = [p["name"] for p in tmpl["packages"]] if tmpl else []
+        if _WEB_FRAMEWORKS.intersection(packages):
+            suggested = [n for n in suggested if n not in _WEB_FRAMEWORKS | {"uvicorn"}]
+        suggested = [n for n in suggested if n not in packages]
+        packages = [{"name": n} for n in packages]
 
         return {
             "env_id": env_id,
             "module": "python",
             "runtime_version": runtime or f"{sys.version_info.major}.{sys.version_info.minor}",
             "packages": packages,
+            "suggested": suggested,
             "env_path": str(Path.home() / ".shellock" / "envs" / env_id),
             "reasoning": reasoning,
         }
@@ -187,6 +208,19 @@ class PythonModule(ShellockModule):
     def validate_spec(self, spec: dict[str, Any]) -> list[dict[str, Any]]:
         """Cross-check spec against installed packages."""
         warnings = []
+        if spec.get("suggested"):
+            warnings.append({
+                "level": "info",
+                "message": f"Optional, not installed: {', '.join(spec['suggested'])}",
+            })
+        if any(
+            (p.get("name") if isinstance(p, dict) else p) == "playwright"
+            for p in spec.get("packages", [])
+        ):
+            warnings.append({
+                "level": "info",
+                "message": "Playwright also needs a browser: run 'playwright install chromium' in the environment.",
+            })
         introspection = self.introspect(".")
         installed = introspection.get("installed_packages", {})
 
@@ -202,121 +236,72 @@ class PythonModule(ShellockModule):
                     "suggestion": "Will install into isolated venv",
                 })
 
-        # Check if the requested Python version binary exists on PATH
-        runtime = spec.get("runtime_version")
-        if runtime:
-            import os as _os
-            python_cmd = "python" if _os.name == "nt" else f"python{runtime}"
-            if not shutil.which(python_cmd):
-                # Also try just major.minor (e.g., python3.11)
-                major_minor = ".".join(runtime.split(".")[:2])
-                alt_cmd = f"python{major_minor}"
-                if python_cmd != alt_cmd and shutil.which(alt_cmd):
-                    pass  # alternative found, no warning needed
-                elif shutil.which("pyenv"):
-                    # pyenv is available — we can install the missing version
-                    warnings.append({
-                        "level": "caution",
-                        "message": (
-                            f"'{python_cmd}' not found. "
-                            f"Will install Python {runtime} via pyenv."
-                        ),
-                        "suggestion": f"pyenv install {runtime}",
-                    })
-                else:
-                    # No pyenv, no binary — offer to install pyenv + Python
-                    available_pythons = []
-                    for candidate in ["python3", "python3.9", "python3.10", "python3.11", "python3.12", "python3.13"]:
-                        if shutil.which(candidate):
-                            available_pythons.append(candidate)
-
-                    install_hint = _pyenv_install_hint()
-                    warnings.append({
-                        "level": "caution",
-                        "message": (
-                            f"'{python_cmd}' not found. "
-                            f"Will install pyenv, then Python {runtime}."
-                        ),
-                        "suggestion": install_hint,
-                    })
+        # Check if the requested Python version can be had
+        runtime = _clean_runtime(spec.get("runtime_version"))
+        if os.name == "nt":
+            warnings.extend(_windows_python_warnings(runtime))
+        found = _installed_python(runtime) if runtime and os.name != "nt" else None
+        if found and found != f"python{runtime}":
+            warnings.append({
+                "level": "caution",
+                "message": f"'python{runtime}' not found; using {found}.",
+            })
+        if runtime and os.name != "nt" and not found:
+            if shutil.which("pyenv"):
+                warnings.append({
+                    "level": "caution",
+                    "message": f"'python{runtime}' not found. Will install Python {runtime} via pyenv.",
+                    "suggestion": f"pyenv install {runtime}",
+                })
+            elif shutil.which("uv"):
+                warnings.append({
+                    "level": "caution",
+                    "message": f"'python{runtime}' not found. uv will download Python {runtime}.",
+                })
+            else:
+                warnings.append({"level": "error", "message": missing_python_help(runtime)})
 
         return warnings
 
     # ── Command dispatch ────────────────────────────────────────
 
     def dispatch(self, spec: dict[str, Any]) -> list[dict[str, Any]]:
-        import os
-        from pathlib import Path as _Path
-
         env_path = spec.get("env_path") or ".venv"
-        runtime = spec.get("runtime_version", "3")
+        runtime = _clean_runtime(spec.get("runtime_version"))
         packages = spec.get("packages", [])
 
         is_windows = os.name == "nt"
-        venv = _Path(env_path)
+        venv = Path(env_path)
 
         # Cross-platform python command and paths
-        python_cmd = "python" if is_windows else (f"python{runtime}" if runtime else "python3")
+        found = _installed_python(runtime) if runtime and not is_windows else None
+        python_cmd = "python" if is_windows else (found or "python3")
         pip_path = str(venv / ("Scripts" if is_windows else "bin") / "pip")
-        # Quote paths that may contain spaces
-        q_env_path = f'"{env_path}"' if " " in env_path else env_path
-        q_pip_path = f'"{pip_path}"' if " " in pip_path else pip_path
+        q_env_path = quote(env_path)
+        q_pip_path = quote(pip_path)
         rollback_rm = f'rmdir /s /q {q_env_path}' if is_windows else f'rm -rf {q_env_path}'
 
         commands = []
+        venv_cmd = f"{python_cmd} -m venv {q_env_path}"
 
-        # Check if the requested Python is available; if not, install via pyenv
-        needs_pyenv_install = False
-        needs_pyenv_itself = False
-        use_pyenv_exec = False
-        if not is_windows and runtime and runtime != "3":
-            if not shutil.which(python_cmd):
-                # Try major.minor alternative
-                major_minor = ".".join(runtime.split(".")[:2])
-                alt_cmd = f"python{major_minor}"
-                if python_cmd != alt_cmd and shutil.which(alt_cmd):
-                    python_cmd = alt_cmd
-                elif shutil.which("pyenv"):
-                    needs_pyenv_install = True
-                    use_pyenv_exec = True
-                    # Use pyenv exec so pyenv resolves 3.7 -> 3.7.17 automatically
-                    python_cmd = f"PYENV_VERSION={runtime} pyenv exec python"
-                else:
-                    # pyenv not installed either — install it first
-                    needs_pyenv_itself = True
-                    needs_pyenv_install = True
-                    use_pyenv_exec = True
-                    python_cmd = f"PYENV_VERSION={runtime} pyenv exec python"
-
-        if needs_pyenv_itself:
-            install_cmd = _pyenv_install_command()
-            if install_cmd:
+        # The requested Python is missing: use pyenv or uv if the user has one.
+        # Otherwise propose nothing; validate_spec says how to get it.
+        if not is_windows and runtime and not found:
+            if shutil.which("pyenv"):
                 commands.append({
-                    "command": install_cmd,
-                    "impact": "caution",
-                    "description": "Install pyenv (Python version manager)",
-                })
-                # After install, try to find pyenv on PATH first (Homebrew puts it
-                # in /opt/homebrew/bin/). Fall back to ~/.pyenv/bin/pyenv only for
-                # git-clone installations where the binary genuinely isn't on PATH.
-                pyenv_bin = shutil.which("pyenv") or f"{os.environ.get('PYENV_ROOT', str(_Path.home() / '.pyenv'))}/bin/pyenv"
-                commands.append({
-                    "command": f"{pyenv_bin} install {runtime} --skip-existing",
+                    "command": f"pyenv install {runtime} --skip-existing",
                     "impact": "caution",
                     "description": f"Install Python {runtime} via pyenv",
                 })
-                needs_pyenv_install = False  # already handled above
-
-        if needs_pyenv_install:
-            commands.append({
-                "command": f"pyenv install {runtime} --skip-existing",
-                "impact": "caution",
-                "description": f"Install Python {runtime} via pyenv",
-            })
+                venv_cmd = f"PYENV_VERSION={runtime} pyenv exec python -m venv {q_env_path}"
+            elif shutil.which("uv"):
+                venv_cmd = f"uv venv --seed --python {runtime} {q_env_path}"
+            else:
+                return []
 
         # Create virtual environment
         commands.append({
-            "command": f"{python_cmd} -m venv {q_env_path}",
+            "command": venv_cmd,
             "impact": "safe",
             "description": f"Create virtual environment at {env_path}",
             "rollback_command": rollback_rm,
@@ -338,6 +323,7 @@ class PythonModule(ShellockModule):
                     pkg_names.append(pkg_str)
                 else:
                     pkg_names.append(str(p))
+            pkg_names = [quote(p) for p in pkg_names]
 
             commands.append({
                 "command": f"{q_pip_path} install {' '.join(pkg_names)}",
@@ -349,7 +335,7 @@ class PythonModule(ShellockModule):
         # Post hooks
         for hook in spec.get("post_hooks", []):
             scripts_dir = "Scripts" if is_windows else "bin"
-            hook_cmd = str(venv / scripts_dir / hook) if not _Path(hook).is_absolute() else hook
+            hook_cmd = str(venv / scripts_dir / hook) if not Path(hook).is_absolute() else hook
             commands.append({
                 "command": hook_cmd,
                 "impact": "caution",
@@ -363,11 +349,31 @@ class PythonModule(ShellockModule):
     def diagnose(self, stderr: str, context: dict[str, Any]) -> dict[str, Any] | None:
         """Diagnose using Python's introspection."""
 
-        # ModuleNotFoundError
-        match = re.search(r"ModuleNotFoundError: No module named ['\"](\w+)['\"]", stderr)
+        # A missing import, quoted or not ("No module named pip")
+        match = re.search(r"No module named ['\"]?([A-Za-z_]\w*(?:\.\w+)*)", stderr)
         if match:
-            module_name = match.group(1)
-            return self._diagnose_import_error(module_name)
+            return self._diagnose_import_error(match.group(1), context)
+
+        cannot = re.search(r"cannot import name '(\w+)' from '([\w.]+)'", stderr)
+        if cannot:
+            what, where = cannot.group(1), cannot.group(2)
+            return {
+                "action": "configure",
+                "commands": [],
+                "reasoning": (
+                    f"'{where}' is installed but has no '{what}': the version does not "
+                    "match what the importing code expects. Pin an older version of "
+                    f"'{where}', or upgrade the package that imports it. If '{where}' is "
+                    "your own module, check the name and look for a circular import."
+                ),
+            }
+
+        # No build of that requirement for this Python
+        missing = re.search(
+            r"Could not find a version that satisfies the requirement (\S+)"
+            r"(?: \(from versions: ([^)]*)\))?", stderr)
+        if missing:
+            return self._diagnose_no_version(missing.group(1), missing.group(2))
 
         # Version conflict
         if "VersionConflict" in stderr or "dependency resolver" in stderr:
@@ -375,8 +381,7 @@ class PythonModule(ShellockModule):
 
         # Externally managed environment (PEP 668)
         if "externally-managed-environment" in stderr:
-            import os as _os
-            if _os.name == "nt":
+            if os.name == "nt":
                 activate = r".venv\Scripts\activate.bat"
                 python_cmd = "python"
             else:
@@ -384,7 +389,8 @@ class PythonModule(ShellockModule):
                 python_cmd = "python3"
             return {
                 "action": "configure",
-                "commands": [f"{python_cmd} -m venv .venv", activate],
+                "commands": [f"{python_cmd} -m venv .venv"],
+                "manual": [activate],
                 "reasoning": "System Python is externally managed (PEP 668). Use a virtual environment instead.",
             }
 
@@ -437,41 +443,70 @@ class PythonModule(ShellockModule):
 
     # ── Private helpers ─────────────────────────────────────────
 
-    def _diagnose_import_error(self, module_name: str) -> dict[str, Any]:
-        """Use Python's own metadata to diagnose import failures."""
-        try:
-            version = importlib.metadata.version(module_name)
-            # Installed but not importable — wrong env?
-            return {
-                "action": "configure",
-                "commands": [],
-                "reasoning": (
-                    f"{module_name} {version} is installed but not importable. "
-                    "You may be in the wrong virtual environment."
-                ),
-            }
-        except importlib.metadata.PackageNotFoundError:
-            pass
+    def _diagnose_import_error(self, module_name: str, context: dict[str, Any]) -> dict[str, Any]:
+        """Say what to install for a missing import, if anything."""
+        top = module_name.split(".")[0]
+        installed = self._env_packages(context.get("env_path"))
 
-        # Not installed — suggest install
-        result: dict[str, Any] = {
-            "action": "install",
-            "package": module_name,
-            "commands": [f"pip install {module_name}"],
-            "reasoning": f"{module_name} is not installed.",
-        }
+        result = packages.resolve_import(module_name, context.get("project_path") or ".")
 
-        # Did they mean something similar?
-        all_packages = {
-            d.metadata["Name"].lower()
-            for d in importlib.metadata.distributions()
-            if d.metadata["Name"] is not None
-        }
-        close = difflib.get_close_matches(module_name.lower(), list(all_packages), n=3)
+        # Already in the environment under either name: installing will not help
+        for name in (result.get("package"), top):
+            if name and name.lower() in installed:
+                return {
+                    "action": "configure",
+                    "commands": [],
+                    "reasoning": (
+                        f"{name} {installed[name.lower()]} is already installed in this "
+                        "environment. Check that the environment is activated; if the "
+                        "missing name is a submodule, the versions do not match."
+                    ),
+                }
+
+        close = difflib.get_close_matches(top.lower(), list(installed), n=3, cutoff=0.8)
         if close:
             result["did_you_mean"] = close
-
         return result
+
+    def _env_packages(self, env_path: str | None) -> dict[str, str]:
+        """Packages in the project's Shellock environment (not Shellock's own)."""
+        if not env_path or not Path(env_path).is_dir():
+            return {}
+        folders = [str(p) for p in Path(env_path).glob("[Ll]ib*/**/site-packages")]
+        return {
+            d.metadata["Name"].lower(): d.version
+            for d in importlib.metadata.distributions(path=folders)
+            if d.metadata["Name"] is not None
+        }
+
+    def _diagnose_no_version(self, requirement: str, offered: str | None) -> dict[str, Any]:
+        name = re.split(r"[<>=!~\[;]", requirement)[0]
+        here = f"Python {sys.version_info.major}.{sys.version_info.minor}"
+        reason = f"pip found nothing that satisfies '{requirement}'."
+        if offered and offered.strip() == "none":
+            reason += (
+                " It offered none at all (from versions: none): the name may be "
+                "misspelt, the package may not support your Python version or system, "
+                "or pip could not reach the index."
+            )
+        else:
+            if offered:
+                latest = ", ".join(v.strip() for v in offered.split(",")[-5:])
+                reason += f" Newest versions it offers: {latest}."
+            reason += (
+                " The version you asked for has no build for this Python. Ask for a "
+                "newer version, or use the Python version that release supports."
+            )
+        reason += f" (Shellock runs on {here}; your project's Python may differ.)"
+        manual = ["python --version"]
+        if packages.is_pip_name(name):  # the line is there to be copied and run
+            manual.append(f"python -m pip index versions {name}")
+        return {
+            "action": "configure",
+            "commands": [],
+            "reasoning": reason,
+            "manual": manual,
+        }
 
     def _diagnose_version_conflict(self, stderr: str, context: dict[str, Any]) -> dict[str, Any] | None:
         """Extract conflicting packages from pip resolver errors."""
@@ -483,86 +518,121 @@ class PythonModule(ShellockModule):
         if conflicts:
             fix_commands = []
             reasoning_parts = []
+            installed = self._env_packages(context.get("env_path"))
+            unverified = []
             for requirer, required, conflict_pkg, conflict_ver in conflicts:
+                # The error text is not trusted: only a package name may follow
+                if not packages.is_pip_name(conflict_pkg):
+                    continue
+                if not (conflict_pkg.lower() in installed
+                        or packages.is_known(conflict_pkg, "python")):
+                    conflict_pkg, _ = packages.check_name(
+                        conflict_pkg, context.get("project_path") or ".")
+                    if conflict_pkg is None:
+                        continue  # PyPI cannot vouch for it
+                    unverified.append(conflict_pkg)
                 fix_commands.append(f"pip install --upgrade {conflict_pkg}")
                 reasoning_parts.append(
                     f"{requirer} needs {required}, but {conflict_pkg} {conflict_ver} is installed"
                 )
-            return {
+            if not fix_commands:
+                return None
+            result = {
                 "action": "upgrade",
                 "commands": fix_commands,
                 "reasoning": ". ".join(reasoning_parts),
             }
+            if unverified:
+                result["unverified"] = True
+                result["reasoning"] += ". " + packages.unverified_note(unverified, "python")
+            return result
         return None
 
     def _parse_packages_from_description(self, description: str) -> list[str]:
-        """Extract package names from a natural-language description."""
-        # Known Python packages to look for
-        known_packages = {
-            "fastapi", "flask", "django", "uvicorn", "gunicorn",
-            "requests", "httpx", "aiohttp",
-            "numpy", "pandas", "scipy", "matplotlib", "seaborn",
-            "scikit-learn", "tensorflow", "pytorch", "torch",
-            "pydantic", "sqlalchemy", "alembic",
-            "celery", "redis", "pytest", "black", "ruff", "mypy",
-            "isort", "flake8", "pylint", "pre-commit",
-            "jupyter", "notebook", "ipython",
-            "pillow", "opencv-python", "beautifulsoup4", "scrapy",
-            "click", "typer", "rich", "textual",
-            "boto3", "google-cloud", "azure",
-            "fastapi-users", "passlib", "python-jose",
-            "streamlit", "gradio", "dash",
-        }
+        """The packages a natural-language description names, in order."""
+        known = {name: name for name in packages.DESCRIBED}
+        known.update({p.lower(): p for p in packages.IMPORT_TO_PACKAGE.values()})
 
         # Aliases: common user terms → actual package names
-        aliases = {
+        known.update({
             "sklearn": "scikit-learn",
             "postgres": "psycopg2-binary",
             "postgresql": "psycopg2-binary",
             "mongo": "pymongo",
             "mongodb": "pymongo",
             "bs4": "beautifulsoup4",
+            "beautifulsoup": "beautifulsoup4",
             "cv2": "opencv-python",
-        }
+            "opencv": "opencv-python",
+            "pytorch": "torch",
+            "drf": "djangorestframework",
+            "dotenv": "python-dotenv",
+            "telegram": "python-telegram-bot",
+            "discord": "discord.py",
+            "yaml": "pyyaml",
+        })
 
-        words = re.findall(r'[\w-]+', description.lower())
-        found = []
-
-        for word in words:
-            if word in known_packages:
-                found.append(word)
-            elif word in aliases:
-                found.append(aliases[word])
-
-        return found if found else []
+        text = re.sub(r"(?<![\w.])\.env\b", " dotenv ", description.lower())
+        found = [known[w] for w in re.findall(r"[\w-]+", text) if w in known]
+        return list(dict.fromkeys(found))
 
 
 # ── Module-level helpers (used by PythonModule methods) ────────
 
-
-def _pyenv_install_hint() -> str:
-    """Return a human-readable hint for installing pyenv on this platform."""
-    import platform as _platform
-    system = _platform.system().lower()
-    if system == "darwin":
-        if shutil.which("brew"):
-            return "brew install pyenv"
-        return "curl https://pyenv.run | bash"
-    elif system == "linux":
-        if shutil.which("apt"):
-            return "curl https://pyenv.run | bash  (after: apt install build-essential libssl-dev zlib1g-dev ...)"
-        if shutil.which("dnf") or shutil.which("yum"):
-            return "curl https://pyenv.run | bash  (after: dnf install gcc make zlib-devel ...)"
-        return "curl https://pyenv.run | bash"
-    return "See https://github.com/pyenv/pyenv#installation"
+_NEEDED_TO_RUN = {"fastapi": ["uvicorn"]}
+_WEB_FRAMEWORKS = {"django", "fastapi", "flask"}
 
 
-def _pyenv_install_command() -> str | None:
-    """Return the shell command to install pyenv on this platform, or None."""
-    import platform as _platform
-    system = _platform.system().lower()
-    if system == "darwin" and shutil.which("brew"):
-        return "brew install pyenv"
-    elif system in ("darwin", "linux"):
-        return 'curl -fsSL https://pyenv.run | bash'
+def _clean_runtime(runtime: Any) -> str | None:
+    """Only a plain version number may reach a shell command."""
+    text = str(runtime or "").strip()
+    return text if re.fullmatch(r"\d+(\.\d+){0,2}", text) else None
+
+
+def _minor(runtime: str) -> str:
+    return ".".join(runtime.split(".")[:2])
+
+
+def _installed_python(runtime: str) -> str | None:
+    """The command for this version: the exact name, else major.minor."""
+    for name in (f"python{runtime}", f"python{_minor(runtime)}"):
+        if shutil.which(name):
+            return name
     return None
+
+
+def _windows_python_warnings(runtime: str | None) -> list[dict[str, Any]]:
+    """On Windows the only command is ``python``: is it there, and which is it?"""
+    version = None
+    if shutil.which("python"):
+        try:
+            proc = subprocess.run(["python", "--version"], capture_output=True,
+                                  text=True, timeout=5)
+            match = re.search(r"Python (\d+(\.\d+)*)", proc.stdout + proc.stderr)
+            # The Microsoft Store placeholder is on PATH but fails
+            version = match.group(1) if match and proc.returncode == 0 else None
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    if version is None:
+        return [{"level": "error", "message": (
+            "Python is not installed, so nothing will be run. Get it from "
+            "https://www.python.org/downloads/ (tick 'Add python.exe to PATH'), "
+            "then run init again."
+        )}]
+    if runtime and version != runtime and not version.startswith(f"{runtime}."):
+        return [{"level": "caution", "message": (
+            f"Python {runtime} was asked for, but 'python' is {version}: the "
+            "environment will use that."
+        )}]
+    return []
+
+
+def missing_python_help(runtime: str) -> str:
+    """Say what is missing and how to get it; the user does the installing."""
+    return (
+        f"Python {runtime} is not installed, and neither uv nor pyenv was found, "
+        "so nothing will be run. Get it in one of these ways, then run init again:\n"
+        "    uv:     https://docs.astral.sh/uv/getting-started/installation/\n"
+        "    pyenv:  https://github.com/pyenv/pyenv#installation\n"
+        f"    system: your package manager (Debian/Ubuntu: sudo apt install python{_minor(runtime)} python{_minor(runtime)}-venv)"
+    )
