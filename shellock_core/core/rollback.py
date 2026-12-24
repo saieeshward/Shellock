@@ -13,7 +13,7 @@ import shlex
 from pathlib import Path
 
 from shellock_core.core.dispatcher import join
-from shellock_core.core.environments import is_trusted, real_env, removable
+from shellock_core.core.environments import is_trusted, made_for, real_env, removable
 from shellock_core.modules.python import packages
 
 
@@ -181,6 +181,12 @@ def _screen(command: str) -> tuple[str | None, str, str]:
         return None, "it would remove pip itself.", ""
     note = "" if kept == names else "pip itself is kept."
     return join([*program, "uninstall", "-y", *kept]), "", note
+
+
+def removes_another_projects_env(commands: list[str], project: str) -> list[str]:
+    """Environments these screened commands remove that were not made for *project*."""
+    removed = (_words(c) for c in commands if c.startswith(("rm ", "rmdir ")))
+    return [words[-1] for words in removed if not made_for(words[-1], project)]
 
 
 def screen(commands: list[str]) -> tuple[list[str], list[tuple[str, str]], list[str]]:

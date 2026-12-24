@@ -60,3 +60,20 @@ def is_trusted(env_path: str | Path) -> bool:
     only Shellock's environments folder, outside every project, is trusted.
     """
     return _real(env_path).parent == _real(envs_dir())
+
+
+# Which project an environment was made for. Kept inside the environment, where
+# a project's saved files cannot write.
+_OWNER = "shellock.project"
+
+
+def note_project(env_path: str | Path, project: str) -> None:
+    if is_trusted(env_path) and Path(env_path).is_dir():
+        (Path(env_path) / _OWNER).write_text(str(_real(project)))
+
+
+def made_for(env_path: str | Path, project: str) -> bool:
+    try:
+        return (Path(env_path) / _OWNER).read_text() == str(_real(project))
+    except (OSError, ValueError):
+        return False

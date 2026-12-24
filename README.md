@@ -115,7 +115,8 @@ name of one environment.
 `rollback` reads its commands from `.shellock/history.json`, so it runs only the
 kinds Shellock stores: removing an environment, `pip uninstall` with such an
 environment's pip, and `npm uninstall` (with no install scripts run). Anything else is shown and not run, and
-the list is printed even with `--yes`. An upgrade made by `fix` has no rollback,
+the list is printed even with `--yes`. `--yes` removes only an environment that
+`init` made for this project; for any other it still asks. An upgrade made by `fix` has no rollback,
 and a rollback never uninstalls pip or a package that was there before the fix.
 
 Commands that need administrator rights are shown, never run. Errors without a

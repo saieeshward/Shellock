@@ -147,6 +147,7 @@ def init(
 ) -> None:
     """Create a new environment from a natural-language description."""
     from shellock_core.core import adaptive, context, dispatcher, registry, ui
+    from shellock_core.core.environments import note_project
     from shellock_core.core.llm import LLMClient
     from shellock_core.core.module_loader import detect_modules, get_module
     from shellock_core.modules.python.module import _clean_runtime as plain_version
@@ -479,6 +480,8 @@ def init(
         env_override=spec.env_vars or None,
         dry_run=dry_run,
     )
+    if not dry_run and spec.env_path:
+        note_project(spec.env_path, cwd)  # "rollback --yes" may then remove it
 
     # Record in audit trail
     rollback_cmds = [cmd.rollback_command for cmd in reversed(to_run) if cmd.rollback_command]
@@ -987,7 +990,7 @@ def rollback(
 ) -> None:
     """Undo a previous action by executing its stored rollback commands."""
     from shellock_core.core import dispatcher, registry, ui
-    from shellock_core.core.rollback import screen
+    from shellock_core.core.rollback import removes_another_projects_env, screen
     from shellock_core.core.schemas import ActionType, EnvSpec
 
     _check_onboarding()
@@ -1027,15 +1030,21 @@ def rollback(
     # The history file sits in the project: only known shapes of command run
     commands, refused, notes = screen(target.rollback_commands)
 
+    # history.json can name any of the user's environments
+    others = removes_another_projects_env(commands, cwd)
+    notes += [f"{env} was not made for this project, so --yes does not remove it."
+              for env in others if yes]
+
     # Confirmation gate (--yes skips the question, not the list)
+    ask = not yes or bool(others)
     confirmed = ui.show_rollback_plan(
-        target.id, target.type.value, commands, refused, ask=not yes, notes=notes)
+        target.id, target.type.value, commands, refused, ask=ask, notes=notes)
     if not commands:
         ui.show_error("Nothing was run.")
         raise typer.Exit(1)
-    if not yes and not confirmed:
+    if ask and not confirmed:
         ui.show_info("Rollback cancelled.")
-        raise typer.Exit(0)
+        raise typer.Exit(1 if yes else 0)
 
     ui.show_info("Executing rollback commands...")
     rollback_result = dispatcher.execute_rollback_commands(commands, cwd=cwd)

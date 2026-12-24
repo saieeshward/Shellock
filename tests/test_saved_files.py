@@ -309,6 +309,7 @@ def test_rollback_never_removes_outside_the_environments_folder(
 def test_rollback_removes_an_environment_with_a_space_in_its_path(home, monkeypatch):
     env = envs(home) / "my env"
     env.mkdir()
+    (env / "shellock.project").write_text(os.path.realpath(os.getcwd()))
     saved_rollback(f"rm -rf '{env}/'")
     ran = runs(monkeypatch)
     out = shellock("rollback", "--yes")
@@ -445,3 +446,37 @@ def test_a_folder_deep_inside_an_environment_is_not_one(home, monkeypatch):
     ran = runs(monkeypatch)
     out = shellock("fix", IMPORT_ERROR, answer="\n")
     assert ran == [], out.output
+
+
+@pytest.mark.parametrize("made_for", [None, "another project"])
+def test_yes_does_not_remove_an_environment_of_another_project(made_for, home, monkeypatch):
+    env = envs(home) / "other"
+    env.mkdir()
+    if made_for:
+        (env / "shellock.project").write_text(f"/somewhere/{made_for}")
+    saved_rollback(f"rm -rf {env}")
+    ran = runs(monkeypatch)
+    out = shellock("rollback", "--yes")
+    assert ran == [] and out.exit_code == 1, out.output
+    assert "--yes does not remove it" in out.output
+    shellock("rollback", answer="yes\n")  # asked for by hand, it still goes
+    assert ran == [f"rm -rf {env}"]
+
+
+def test_yes_removes_the_environment_init_made_here(home, monkeypatch):
+    ran = []
+
+    def run(command, *args, **kwargs):
+        ran.append(command)
+        if " -m venv " in command:
+            fake_env(Path(command.split(" -m venv ")[1]))
+        return dispatcher.CommandResult(command, 0, "", "", True)
+
+    monkeypatch.setattr(dispatcher, "_run_command", run)
+    monkeypatch.setattr(registry, "run_security_scan", lambda *a: {})
+    monkeypatch.setattr(registry, "write_lock_file", lambda *a: None)
+    made = shellock("init", "flask app", "--template", "--name", "e", "--yes")
+    assert made.exit_code == 0, made.output
+    out = shellock("rollback", "--yes")
+    assert out.exit_code == 0, out.output
+    assert ran[-1] == f"rm -rf {envs(home) / 'e'}"

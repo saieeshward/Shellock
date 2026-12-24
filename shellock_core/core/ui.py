@@ -896,6 +896,12 @@ def show_rollback_plan(
             lines += [f"  x {visible(cmd)}", f"    {why}"]
     lines += notes or []
     ask = ask and bool(commands)
+
+    def agreed(prompt: Any) -> bool:
+        try:
+            return prompt().strip().lower() in ("yes", "y")
+        except EOFError:  # nobody there to ask
+            return False
     title = f"undoing {visible(action_id)} ({action_type})"
 
     if _plain_mode():
@@ -903,8 +909,7 @@ def show_rollback_plan(
         print("\n".join(lines))
         if not ask:
             return False
-        r = input("\nProceed with rollback? [yes/no] → ").strip().lower()
-        return r in ("yes", "y")
+        return agreed(lambda: input("\nProceed with rollback? [yes/no] → "))
 
     from rich.console import Console
     from rich.markup import escape
@@ -926,10 +931,8 @@ def show_rollback_plan(
     console.print()
     if not ask:
         return False
-    response = console.input(
-        "[yellow]Proceed with rollback?[/] [dim]\\[yes/no][/] → "
-    ).strip().lower()
-    return response in ("yes", "y")
+    return agreed(lambda: console.input(
+        "[yellow]Proceed with rollback?[/] [dim]\\[yes/no][/] → "))
 
 
 def show_adaptive(axis: str, message: str) -> None:
