@@ -413,3 +413,18 @@ def test_an_ai_runtime_that_is_not_a_version_is_not_kept(monkeypatch):
     out = CliRunner().invoke(app, ["init", "web thing", "--name", "e", "--dry-run"])
     assert out.exit_code == 0, out.output
     assert "some-command" not in out.output, out.output
+
+
+@pytest.mark.parametrize("package,retyped", [
+    ({"name": "zorgle", "version": "1.0"}, ""),  # packages left as they are
+    ({"name": "zorgle==1.0"}, ""),
+    ({"name": "zorgle==1.0"}, "zorgle==1.0"),
+    ({"name": "zorgle[fast]"}, "zorgle[fast]"),
+    ({"name": "zorgle>=1"}, "Zorgle"),
+])
+def test_an_unverified_package_stays_unverified_after_edit(package, retyped, monkeypatch):
+    a_real_package(monkeypatch)
+    out = plan(monkeypatch, [package], answers=f"edit\n\n\n{retyped}\n\n")
+    after = out.output.split("Edit environment")[1]
+    assert "Unverified:" in after and "default no" in after, out.output
+    assert "Cancelled." in after  # and never_run did not fire

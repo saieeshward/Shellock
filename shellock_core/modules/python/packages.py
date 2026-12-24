@@ -385,11 +385,19 @@ def _canonical(name: str) -> str:
 _KNOWN_PYPI = {_canonical(n) for n in WELL_KNOWN | DESCRIBED | set(IMPORT_TO_PACKAGE.values())}
 
 
+def bare_name(package: str, module: str) -> str:
+    """The package's name without a version or extras written after it."""
+    if module == "node":
+        return re.sub(r"(?<!^)@.*", "", package)
+    return re.split(r"[\[<>=!~]", package)[0].strip()
+
+
 def is_known(package: str, module: str) -> bool:
     """Is this on a reviewed list? A version or extras may follow the name."""
+    name = bare_name(package, module)
     if module == "node":
-        return re.sub(r"(?<!^)@.*", "", package) in KNOWN_NPM  # npm names have case
-    return _canonical(re.split(r"[\[<>=!~]", package)[0]) in _KNOWN_PYPI
+        return name in KNOWN_NPM  # npm names have case
+    return _canonical(name) in _KNOWN_PYPI
 
 
 def unverified_note(names: list[str], module: str) -> str:
