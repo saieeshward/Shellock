@@ -75,3 +75,18 @@ def test_node_missing_module(module, expected, tmp_path):
         f"Error: Cannot find module '{module}'", {"project_path": str(tmp_path)}
     )
     assert result["commands"] == expected
+
+
+@pytest.mark.parametrize("module,own", [
+    ("telegram", "src/telegram.py"), ("yaml", "yaml/__init__.py"),
+    ("google.protobuf", "google/protobuf.py"), ("cv2", "cv2.py"),
+])
+def test_your_own_file_wins_over_a_mapped_import_name(module, own, tmp_path):
+    (tmp_path / own).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / own).write_text("")
+    result = diagnose(module, tmp_path)
+    assert result["commands"] == []
+    assert "own" in result["reasoning"]
+    fix = packages.screen_fix(
+        {"commands": [f"pip install {module.split('.')[0]}"]}, "python", str(tmp_path))
+    assert fix["commands"] == []

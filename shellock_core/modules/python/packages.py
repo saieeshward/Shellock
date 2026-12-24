@@ -279,13 +279,14 @@ def resolve_import(module_name: str, project_path: str = ".") -> dict[str, Any]:
             "or removed in that version."
         )
 
+    own = is_local(top, project_path)  # their own file wins over any mapping
     for length in range(len(parts), 0, -1):
         key = ".".join(parts[:length])
-        if key in IMPORT_TO_PACKAGE:
+        if key in IMPORT_TO_PACKAGE and not own:
             package = IMPORT_TO_PACKAGE[key]
             return _install(package, f"'import {key}' is provided by the package '{package}'.")
 
-    if is_local(top, project_path) or top.lower() in COMMON_LOCAL_NAMES:
+    if own or top.lower() in COMMON_LOCAL_NAMES:
         return _advice(
             f"'{top}' looks like one of your own files, not a package, so nothing is "
             "installed. Check that the file exists, and run from the project folder "
@@ -366,7 +367,8 @@ def check_name(name: str, project_path: str) -> tuple[str | None, str]:
     """A package name someone else suggested: (name to use or None, why not)."""
     if not is_pip_name(name):
         return None, f"'{name}' is not a package name."
-    if name in IMPORT_TO_PACKAGE and name not in IMPORT_TO_PACKAGE.values():
+    if (name in IMPORT_TO_PACKAGE and name not in IMPORT_TO_PACKAGE.values()
+            and not is_local(name, project_path)):
         return IMPORT_TO_PACKAGE[name], ""
     if name.lower() in WELL_KNOWN or name in IMPORT_TO_PACKAGE.values():
         return name, ""
