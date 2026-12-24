@@ -512,3 +512,20 @@ def test_fix_says_when_rollback_will_not_run_and_how_to_undo(monkeypatch):
     assert f"To undo it yourself: {undo}" in out.output
     [action] = registry.get_recent_actions(".", n=1)
     assert action["rollback_commands"] == [undo]  # still listed by rollback
+
+
+@pytest.mark.parametrize("folder", ["plain", "a[/x]"])
+def test_warnings_show_brackets_as_written_and_the_action_is_recorded(folder, monkeypatch):
+    monkeypatch.delenv("SHELLOCK_PLAIN")
+    fake_env(Path(folder).resolve())
+    saved_spec(folder)
+    error = "frobnication in build.py failed with code 7"
+    registry.save_learned_fix(
+        registry.fingerprint_error(error),
+        {"action": "install", "commands": ["pip install --upgrade uvicorn[standard]"]}, error)
+    runs(monkeypatch)
+    out = shellock("fix", error, answer="y\n")
+    assert out.exit_code == 0, out.exception
+    # rich wraps the line, so compare without whitespace
+    assert "uvicorn[standard]''cannotbeundone" in "".join(out.output.split())
+    assert registry.get_recent_actions(".", n=1)

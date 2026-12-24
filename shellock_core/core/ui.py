@@ -840,7 +840,8 @@ def show_success(message: str) -> None:
         print(f"✓ {message}")
         return
     from rich.console import Console
-    Console().print(f"  [green]✓[/] {message}")
+    from rich.markup import escape
+    Console().print(f"  [green]✓[/] {escape(message)}")
 
 
 def show_error(message: str) -> None:
@@ -849,7 +850,8 @@ def show_error(message: str) -> None:
         print(f"✗ {message}")
         return
     from rich.console import Console
-    Console().print(f"  [red]✗[/] {message}")
+    from rich.markup import escape
+    Console().print(f"  [red]✗[/] {escape(message)}")
 
 
 def show_info(message: str) -> None:
@@ -858,7 +860,8 @@ def show_info(message: str) -> None:
         print(f"ℹ {message}")
         return
     from rich.console import Console
-    Console().print(f"  [dim]→[/] {message}")
+    from rich.markup import escape
+    Console().print(f"  [dim]→[/] {escape(message)}")
 
 
 def show_warning(message: str) -> None:
@@ -867,7 +870,8 @@ def show_warning(message: str) -> None:
         print(f"⚠ {message}")
         return
     from rich.console import Console
-    Console().print(f"  [yellow]⚠[/] {message}")
+    from rich.markup import escape
+    Console().print(f"  [yellow]⚠[/] {escape(message)}")
 
 
 def visible(text: str) -> str:
