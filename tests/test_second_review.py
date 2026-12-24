@@ -746,3 +746,100 @@ def test_s6_a_home_folder_on_a_share_still_works(monkeypatch, tmp_path):
         other = [r"\\files\homes\joan\e", rf"\\{SERVER}\homes\jo\e"]
         assert not environments._on_another_machine(own)
         assert all(environments._on_another_machine(p) for p in other)
+
+
+# ── S7: saved text on the screen ────────────────────────────────
+
+# A closing tag Rich cannot match, one it would obey, and characters that
+# rewrite the screen
+EVIL = "[/]\x1b[8m\x1b[2K\r\u202e[conceal]"
+RAW = ("\x1b", "\r", "\u202e")
+
+
+def hostile_project():
+    """Saved files with EVIL in every field that gets printed."""
+    env = Path("e[bold]\x1b[8mv")  # no "/" in a folder name
+    env.mkdir()
+    (env / "pyvenv.cfg").write_text(f"version = 3.12{EVIL}\n", newline="")
+    package = {"name": f"pkg{EVIL}", "version": None, "extras": [], "reason": f"r{EVIL}"}
+    saved = {"env_id": f"id{EVIL}", "module": "python", "env_path": str(env.resolve()),
+             "runtime_version": f"3{EVIL}", "packages": [package],
+             "reasoning": f"why{EVIL}"}
+    Path(".shellock").mkdir()
+    Path(".shellock/spec.json").write_text(json.dumps(saved))
+    error = f"dependency resolver: a{EVIL} requires b{EVIL}, but you have requests 1.0{EVIL}"
+    fingerprint = registry.fingerprint_error(error)
+    actions = [
+        {"id": f"init{EVIL}", "type": "init", "spec": saved, "result": f"ok{EVIL}"},
+        {"id": f"fix{EVIL}", "type": "fix", "result": "success",
+         "trigger_error": f"t{EVIL}"},
+        {"id": f"last{EVIL}", "type": "init", "result": "failed", "failed_stderr": error,
+         "spec": saved},
+    ]
+    Path(".shellock/history.json").write_text(json.dumps({
+        "project": "p", "actions": actions,
+        "error_frequency": {fingerprint: {
+            "pattern": f"p{EVIL}", "count": 3, "fixes_attempted": [f"f{EVIL}"],
+            "fixes_that_worked": [f"worked{EVIL}"]}},
+    }))
+
+
+def assert_shown_harmlessly(out):
+    assert isinstance(out.exception, (SystemExit, type(None))), out.exception
+    for char in RAW:
+        assert char not in out.output, f"{char!r} in {out.output!r}"
+
+
+@posix_only
+@pytest.mark.parametrize("plain", ["1", ""])
+@pytest.mark.parametrize("args,answer", [
+    (["list"], ""), (["profile"], ""), (["why"], ""), (["info"], ""), (["fix"], "n\n"),
+    (["init", "flask app", "--template", "--dry-run"], ""),
+    (["init", "flask app", "--template"], "n\nn\n"),
+    (["rollback"], "no\n"),
+], ids=["list", "profile", "why", "info", "fix", "init-dry-run", "init-ask", "rollback"])
+def test_s7_saved_text_cannot_rewrite_the_screen(args, answer, plain, monkeypatch):
+    monkeypatch.setenv("SHELLOCK_PLAIN", plain)
+    monkeypatch.setenv("COLUMNS", "400")
+    monkeypatch.setattr("shellock_core.core.context._detect_accelerators",
+                        lambda: (None, False, False))
+    hostile_project()
+    assert_shown_harmlessly(shellock(*args, answer=answer))
+
+
+@posix_only
+@pytest.mark.parametrize("plain", ["1", ""])
+def test_s7_the_warning_after_a_saved_version_cannot_be_hidden(plain, monkeypatch):
+    monkeypatch.setenv("SHELLOCK_PLAIN", plain)
+    monkeypatch.setenv("COLUMNS", "400")
+    fake = Path("tools/bin")
+    fake.mkdir(parents=True)
+    (fake / "pip").write_text("")
+    shipped_failure("dependency resolver: a requires b, but you have requests 1.0\x1b[8m",
+                    env_path="tools")
+    out = shellock("fix", answer="\n")
+    assert_shown_harmlessly(out)
+    assert "1.0\\x1b[8m is installed" in out.output
+    assert "not in Shellock's own folder" in out.output
+
+
+@pytest.mark.parametrize("plain", ["1", ""])
+def test_s7_a_pyvenv_cfg_without_an_equals_sign_does_not_crash(plain, monkeypatch):
+    monkeypatch.setenv("SHELLOCK_PLAIN", plain)
+    env = envs() / "e"
+    env.mkdir()
+    (env / "pyvenv.cfg").write_bytes(b"version\nversion \xff\n")
+    out = shellock("info", "e")
+    assert out.exit_code == 0, out.exception
+
+
+@posix_only
+@pytest.mark.parametrize("name", ["spec.json", "history.json"])
+def test_s7_a_file_that_does_not_parse_is_reported_harmlessly(name, monkeypatch, caplog):
+    Path(".shellock").mkdir()
+    Path(".shellock", name).write_text(json.dumps({f"key{EVIL}": 1}))
+    out = shellock("info" if name == "spec.json" else "list")
+    assert_shown_harmlessly(out)
+    for char in RAW:
+        assert char not in caplog.text
+    assert name in out.output + caplog.text

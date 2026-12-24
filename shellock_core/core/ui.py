@@ -26,6 +26,25 @@ def _plain_mode() -> bool:
     return os.environ.get("SHELLOCK_PLAIN", "").strip() in ("1", "true", "yes")
 
 
+def visible(value: Any, lines: bool = False) -> str:
+    """Text from a saved file, with anything that could rewrite the screen spelt out.
+
+    Everything printed that such a file can reach goes through here or markup().
+    With *lines*, line breaks stay.
+    """
+    text = str(value)
+    if lines:
+        return "\n".join(visible(line) for line in text.split("\n"))
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
+
+
+def markup(value: Any, lines: bool = False) -> str:
+    """visible(), which Rich will also show as written."""
+    from rich.markup import escape
+
+    return escape(visible(value, lines))
+
+
 def _shorten(text: str, width: int = 70) -> str:
     width = max(width, 4)
     if len(text) <= width:
@@ -37,7 +56,7 @@ def _format_tool_counts(counts: dict[str, int]) -> str:
     if not counts:
         return "none"
     items = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
-    return ", ".join(f"{tool} ({count})" for tool, count in items)
+    return visible(", ".join(f"{tool} ({count})" for tool, count in items))
 
 def _collect_error_entries(history: ProjectHistory) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
@@ -73,11 +92,11 @@ def _plain_profile(
     if profile.preferences:
         print("Preferences tracked:")
         for category in sorted(profile.preferences):
-            print(f"  {category}: {_format_tool_counts(profile.preferences[category])}")
+            print(f"  {visible(category)}: {_format_tool_counts(profile.preferences[category])}")
     else:
         print("Preferences tracked: none yet")
     if profile.rejected_suggestions:
-        print(f"Rejected suggestions: {', '.join(profile.rejected_suggestions)}")
+        print(f"Rejected suggestions: {visible(', '.join(profile.rejected_suggestions))}")
     else:
         print("Rejected suggestions: none")
     print(f"Profile file: {profile_path}")
@@ -100,8 +119,8 @@ def _plain_profile(
     if entries:
         print(f"Errors seen in this project ({len(entries)} tracked):")
         for entry in entries[:5]:
-            print(f"  {entry['fingerprint']} - seen {entry['count']} times")
-            print(f"     pattern: {_shorten(entry['pattern'], 80)}")
+            print(f"  {visible(entry['fingerprint'])} - seen {visible(entry['count'])} times")
+            print(f"     pattern: {_shorten(visible(entry['pattern']), 80)}")
             attempts = len(entry['fixes_attempted'])
             successes = len(entry['fixes_that_worked'])
             if attempts or successes:
@@ -112,17 +131,17 @@ def _plain_profile(
         print("Errors seen in this project: none yet")
     print()
     if spec:
-        print(f"Active spec: {spec.env_id} ({spec.module})")
+        print(f"Active spec: {visible(spec.env_id)} ({visible(spec.module)})")
         if spec.runtime_version:
-            print(f"  Runtime: {spec.runtime_version}")
+            print(f"  Runtime: {visible(spec.runtime_version)}")
         if spec.packages:
             pkg_names = ", ".join(p.to_install_string() for p in spec.packages[:8])
             more = len(spec.packages) - 8
             if more > 0:
                 pkg_names += f" +{more} more"
-            print(f"  Packages: {pkg_names}")
+            print(f"  Packages: {visible(pkg_names)}")
         if spec.env_path:
-            print(f"  Path: {spec.env_path}")
+            print(f"  Path: {visible(spec.env_path)}")
 
 def show_approval(
     spec: EnvSpec,
@@ -150,7 +169,7 @@ def show_approval(
     console.print()
     console.print(
         Panel(
-            f"[bold cyan]Environment Plan[/] — [dim]{spec.module}[/]",
+            f"[bold cyan]Environment Plan[/] — [dim]{markup(spec.module)}[/]",
             border_style="cyan",
             padding=(0, 2),
         )
@@ -160,19 +179,19 @@ def show_approval(
     table = Table(show_header=False, box=None, padding=(0, 2, 0, 0))
     table.add_column("Key", style="dim", width=16)
     table.add_column("Value")
-    table.add_row("Name", f"[bold]{spec.env_id}[/]")
+    table.add_row("Name", f"[bold]{markup(spec.env_id)}[/]")
     if replacing:
-        table.add_row("Replacing", f"[yellow]{replacing}[/]")
+        table.add_row("Replacing", f"[yellow]{markup(replacing)}[/]")
     if spec.runtime_version:
-        table.add_row("Runtime", f"Python {spec.runtime_version}")
+        table.add_row("Runtime", f"Python {markup(spec.runtime_version)}")
     if spec.packages:
         pkg_strs = [p.to_install_string() for p in spec.packages]
-        table.add_row("Packages", escape(", ".join(pkg_strs)))
+        table.add_row("Packages", markup(", ".join(pkg_strs)))
     if spec.env_path:
-        table.add_row("Path", f"[dim]{spec.env_path}[/]")
+        table.add_row("Path", f"[dim]{markup(spec.env_path)}[/]")
     if spec.env_vars:
         vars_str = ", ".join(f"{k}={v}" for k, v in spec.env_vars.items())
-        table.add_row("Env vars", vars_str)
+        table.add_row("Env vars", markup(vars_str))
     console.print(table)
 
     # Warnings
@@ -182,11 +201,11 @@ def show_approval(
             level = w.get("level", "info")
             msg = w.get("message", "")
             if level == "caution":
-                console.print(f"  [yellow]⚠[/]  {escape(msg)}")
+                console.print(f"  [yellow]⚠[/]  {markup(msg, lines=True)}")
             elif level == "error":
-                console.print(f"  [red]✗[/]  {escape(msg)}")
+                console.print(f"  [red]✗[/]  {markup(msg, lines=True)}")
             else:
-                console.print(f"  [dim]ℹ[/]  {escape(msg)}")
+                console.print(f"  [dim]ℹ[/]  {markup(msg, lines=True)}")
 
     # Commands
     if commands:
@@ -194,15 +213,15 @@ def show_approval(
         console.print(f"  [bold]Commands to run:[/]")
         for cmd in commands:
             if cmd.impact == Impact.SAFE:
-                console.print(f"    [green]✓[/] {escape(cmd.command)}")
+                console.print(f"    [green]✓[/] {markup(cmd.command)}")
             elif cmd.impact == Impact.CAUTION:
-                console.print(f"    [yellow]⚠[/] {escape(cmd.command)}")
+                console.print(f"    [yellow]⚠[/] {markup(cmd.command)}")
             elif cmd.impact == Impact.BLOCKED:
-                console.print(f"    [red]✗[/] {escape(cmd.command)}  [dim](blocked)[/]")
+                console.print(f"    [red]✗[/] {markup(cmd.command)}  [dim](blocked)[/]")
 
     if spec.reasoning:
         console.print()
-        console.print(f"  [dim]{escape(spec.reasoning)}[/]")
+        console.print(f"  [dim]{markup(spec.reasoning, lines=True)}[/]")
 
     while True:
         console.print()
@@ -263,7 +282,6 @@ def prompt_edit_spec(spec: EnvSpec) -> EnvSpec:
     from pathlib import Path as _Path
 
     from rich.console import Console
-    from rich.markup import escape
 
     console = Console()
     console.print()
@@ -271,27 +289,27 @@ def prompt_edit_spec(spec: EnvSpec) -> EnvSpec:
     console.print()
 
     # Name
-    new_id = console.input(f"  [bold]Name[/]     \\[{spec.env_id}]: ").strip()
+    new_id = console.input(f"  [bold]Name[/]     \\[{markup(spec.env_id)}]: ").strip()
     if new_id:
         spec.env_id = _sanitize_name(new_id)
         spec.env_path = str(_Path.home() / ".shellock" / "envs" / spec.env_id)
 
     # runtime_version
     new_runtime = console.input(
-        f"  [bold]Runtime[/]  \\[{escape(spec.runtime_version or 'auto')}]: ").strip()
+        f"  [bold]Runtime[/]  \\[{markup(spec.runtime_version or 'auto')}]: ").strip()
     if new_runtime:
         spec.runtime_version = new_runtime
 
     # packages
     current_pkgs = ", ".join(p.to_install_string() for p in spec.packages) if spec.packages else "none"
-    console.print(f"  [dim]Packages: {escape(current_pkgs)}[/]")
+    console.print(f"  [dim]Packages: {markup(current_pkgs)}[/]")
     new_pkgs = console.input("  [bold]Packages[/] (comma-separated, or Enter to keep): ").strip()
     if new_pkgs:
         parsed = [_parse_package_string(p) for p in new_pkgs.split(",")]
         spec.packages = [p for p in parsed if p is not None]
 
     console.print()
-    console.print(f"  [green]✓[/] Name: [bold]{spec.env_id}[/]")
+    console.print(f"  [green]✓[/] Name: [bold]{markup(spec.env_id)}[/]")
     return spec
 
 
@@ -300,16 +318,16 @@ def show_explain(spec: EnvSpec) -> None:
     if _plain_mode():
         print(f"\n--- Explanation ---")
         if spec.reasoning:
-            print(f"  {spec.reasoning}")
+            print(f"  {visible(spec.reasoning, lines=True)}")
         else:
             print("  No LLM reasoning available (spec was generated from templates).")
-        print(f"\n  Module: {spec.module}")
+        print(f"\n  Module: {visible(spec.module)}")
         if spec.runtime_version:
-            print(f"  Runtime {spec.runtime_version} was chosen based on your description.")
+            print(f"  Runtime {visible(spec.runtime_version)} was chosen based on your description.")
         if spec.packages:
-            print(f"  Packages: {', '.join(p.name for p in spec.packages)}")
+            print(f"  Packages: {visible(', '.join(p.name for p in spec.packages))}")
         if spec.env_path:
-            print(f"  Path: {spec.env_path}")
+            print(f"  Path: {visible(spec.env_path)}")
         print()
         try:
             input("Press Enter to continue...")
@@ -325,26 +343,26 @@ def show_explain(spec: EnvSpec) -> None:
 
     explanation_parts = []
     if spec.reasoning:
-        explanation_parts.append(f"[bold]LLM Reasoning:[/]\n  {spec.reasoning}")
+        explanation_parts.append(f"[bold]LLM Reasoning:[/]\n  {markup(spec.reasoning, lines=True)}")
     else:
         explanation_parts.append("[dim]No LLM reasoning available (spec was generated from templates).[/]")
 
-    explanation_parts.append(f"\n[bold]Module:[/] {spec.module}")
+    explanation_parts.append(f"\n[bold]Module:[/] {markup(spec.module)}")
 
     if spec.runtime_version:
         explanation_parts.append(
-            f"[bold]Runtime:[/] Python {spec.runtime_version} — chosen based on your description."
+            f"[bold]Runtime:[/] Python {markup(spec.runtime_version)} — chosen based on your description."
         )
 
     if spec.packages:
         pkg_lines = ["\n[bold]Packages:[/]"]
         for p in spec.packages:
-            reason = f" [dim]— {p.reason}[/]" if p.reason else ""
-            pkg_lines.append(f"  • {p.to_install_string()}{reason}")
+            reason = f" [dim]— {markup(p.reason)}[/]" if p.reason else ""
+            pkg_lines.append(f"  • {markup(p.to_install_string())}{reason}")
         explanation_parts.append("\n".join(pkg_lines))
 
     if spec.env_path:
-        explanation_parts.append(f"[bold]Environment path:[/] {spec.env_path}")
+        explanation_parts.append(f"[bold]Environment path:[/] {markup(spec.env_path)}")
 
     console.print(
         Panel(
@@ -398,7 +416,7 @@ def show_plan_preview(
     console.print()
     console.print(
         Panel(
-            f"[bold cyan]Environment Plan[/] — [dim]{spec.module}[/]  [green](auto-approved)[/]",
+            f"[bold cyan]Environment Plan[/] — [dim]{markup(spec.module)}[/]  [green](auto-approved)[/]",
             border_style="cyan",
             padding=(0, 2),
         )
@@ -407,15 +425,15 @@ def show_plan_preview(
     table = Table(show_header=False, box=None, padding=(0, 2, 0, 0))
     table.add_column("Key", style="dim", width=16)
     table.add_column("Value")
-    table.add_row("Name", f"[bold]{spec.env_id}[/]")
+    table.add_row("Name", f"[bold]{markup(spec.env_id)}[/]")
     if replacing:
-        table.add_row("Replacing", f"[yellow]{replacing}[/]")
+        table.add_row("Replacing", f"[yellow]{markup(replacing)}[/]")
     if spec.runtime_version:
-        table.add_row("Runtime", f"Python {spec.runtime_version}")
+        table.add_row("Runtime", f"Python {markup(spec.runtime_version)}")
     if spec.packages:
-        table.add_row("Packages", escape(", ".join(p.to_install_string() for p in spec.packages)))
+        table.add_row("Packages", markup(", ".join(p.to_install_string() for p in spec.packages)))
     if spec.env_path:
-        table.add_row("Path", f"[dim]{spec.env_path}[/]")
+        table.add_row("Path", f"[dim]{markup(spec.env_path)}[/]")
     console.print(table)
 
     if warnings:
@@ -423,24 +441,24 @@ def show_plan_preview(
             level = w.get("level", "info")
             msg = w.get("message", "")
             if level == "caution":
-                console.print(f"  [yellow]⚠[/]  {escape(msg)}")
+                console.print(f"  [yellow]⚠[/]  {markup(msg, lines=True)}")
             elif level == "error":
-                console.print(f"  [red]✗[/]  {escape(msg)}")
+                console.print(f"  [red]✗[/]  {markup(msg, lines=True)}")
             else:
-                console.print(f"  [dim]ℹ[/]  {escape(msg)}")
+                console.print(f"  [dim]ℹ[/]  {markup(msg, lines=True)}")
 
     if commands:
         console.print()
         for cmd in commands:
             if cmd.impact == Impact.SAFE:
-                console.print(f"    [green]✓[/] {escape(cmd.command)}")
+                console.print(f"    [green]✓[/] {markup(cmd.command)}")
             elif cmd.impact == Impact.CAUTION:
-                console.print(f"    [yellow]⚠[/] {escape(cmd.command)}")
+                console.print(f"    [yellow]⚠[/] {markup(cmd.command)}")
             elif cmd.impact == Impact.BLOCKED:
-                console.print(f"    [red]✗[/] {escape(cmd.command)}  [dim](blocked)[/]")
+                console.print(f"    [red]✗[/] {markup(cmd.command)}  [dim](blocked)[/]")
 
     if spec.reasoning:
-        console.print(f"\n  {spec.reasoning}", style="dim", markup=False)
+        console.print(f"\n  {visible(spec.reasoning, lines=True)}", style="dim", markup=False)
     console.print()
 
 
@@ -477,6 +495,7 @@ def show_diagnosis(result: DiagnosisResult, can_run: bool = True) -> bool:
 
         from rich.markup import escape
 
+        # _diagnosis_sections has already spelt out what could rewrite the screen
         for title, lines in _diagnosis_sections(result.fix, can_run):
             if title:
                 console.print(f"\n  [bold]{title}[/]")
@@ -502,14 +521,12 @@ def show_diagnosis(result: DiagnosisResult, can_run: bool = True) -> bool:
             )
         )
         if result.suggestions:
-            from rich.markup import escape
-
             for s in result.suggestions:
-                console.print(f"  [dim]→[/] {escape(s)}", highlight=False)
+                console.print(f"  [dim]→[/] {markup(s)}", highlight=False)
         if result.resources:
             console.print()
             for r in result.resources:
-                console.print(f"  [blue]{r}[/]")
+                console.print(f"  [blue]{markup(r)}[/]")
 
         return False
 
@@ -552,26 +569,27 @@ def show_history(actions: list[dict[str, Any]]) -> None:
             env_name = spec.get("env_id", "")
             pkgs = spec.get("packages", [])
             if isinstance(pkgs, list):
-                pkg_names = [p["name"] if isinstance(p, dict) else str(p) for p in pkgs[:5]]
+                pkg_names = [str(p.get("name", "?") if isinstance(p, dict) else p)
+                             for p in pkgs[:5]]
                 if pkg_names:
-                    summary = ", ".join(pkg_names)
+                    summary = markup(", ".join(pkg_names))
                     if len(pkgs) > 5:
                         summary += f" +{len(pkgs) - 5} more"
             env_path = spec.get("env_path", "")
             if env_path:
-                summary += f"\n             [dim]path: {env_path}[/]"
+                summary += f"\n             [dim]path: {markup(env_path)}[/]"
 
         if action.get("trigger_error"):
-            summary = action["trigger_error"][:80]
+            summary = markup(action["trigger_error"][:80])
 
         if action.get("diagnosis_method"):
             summary += f"  [dim](via {action['diagnosis_method']})[/]"
 
         # Format the entry
-        header = f"  [{color}]{icon}[/] [{color} bold]{a_type.upper()}[/]"
+        header = f"  [{color}]{icon}[/] [{color} bold]{markup(a_type.upper())}[/]"
         if env_name:
-            header += f"  [bold]{env_name}[/]"
-        header += f"  {result_icon}  [dim]{timestamp}[/]  [dim]({action_id})[/]"
+            header += f"  [bold]{markup(env_name)}[/]"
+        header += f"  {result_icon}  [dim]{markup(timestamp)}[/]  [dim]({markup(action_id)})[/]"
 
         console.print(header)
         if summary:
@@ -606,18 +624,18 @@ def show_profile(
         llm_provider = f"{llm_provider} ({sys_info.llm_model})"
 
     panel_lines = [
-        f"[dim]System:[/] {system_line}",
-        f"[dim]Shell:[/] {shell_line}",
-        f"[dim]Package managers:[/] {pkg_managers}",
-        f"[dim]LLM provider:[/] {llm_provider}",
+        f"[dim]System:[/] {markup(system_line)}",
+        f"[dim]Shell:[/] {markup(shell_line)}",
+        f"[dim]Package managers:[/] {markup(pkg_managers)}",
+        f"[dim]LLM provider:[/] {markup(llm_provider)}",
         f"[dim]LLM tier:[/] {sys_info.llm_tier.value}",
         f"[dim]Suggestion threshold:[/] {profile.suggestion_threshold} uses",
-        f"[dim]Profile file:[/] {profile_path}",
+        f"[dim]Profile file:[/] {markup(profile_path)}",
     ]
     console.print(Panel("\n".join(panel_lines), title="Shellock profile", border_style="cyan"))
 
     cpu_line = sys_info.cpu_info or "unknown CPU"
-    hardware_lines = [f"[dim]CPU:[/] {cpu_line}"]
+    hardware_lines = [f"[dim]CPU:[/] {markup(cpu_line)}"]
     if sys_info.cpu_logical_cores is not None:
         hardware_lines.append(f"[dim]Logical cores:[/] {sys_info.cpu_logical_cores}")
     if sys_info.cpu_physical_cores is not None:
@@ -630,7 +648,7 @@ def show_profile(
     if sys_info.mps_available:
         accel_tags.append("MPS available")
     if accel_tags:
-        hardware_lines.append(f"[dim]Accelerators:[/] {', '.join(accel_tags)}")
+        hardware_lines.append(f"[dim]Accelerators:[/] {markup(', '.join(accel_tags))}")
     else:
         hardware_lines.append("[dim]Accelerators:[/] CPU-only")
     console.print(Panel("\n".join(hardware_lines), title="Hardware overview", border_style="green"))
@@ -638,7 +656,7 @@ def show_profile(
     if spec:
         pkg_display = ""
         if spec.packages:
-            pkg_display = ", ".join(p.to_install_string() for p in spec.packages[:8])
+            pkg_display = markup(", ".join(p.to_install_string() for p in spec.packages[:8]))
             if len(spec.packages) > 8:
                 pkg_display += f" [dim]+{len(spec.packages) - 8} more[/]"
         spec_table = Table(
@@ -650,14 +668,14 @@ def show_profile(
         )
         spec_table.add_column("Field", style="dim", width=12)
         spec_table.add_column("Value")
-        spec_table.add_row("Env ID", spec.env_id)
-        spec_table.add_row("Module", spec.module)
+        spec_table.add_row("Env ID", markup(spec.env_id))
+        spec_table.add_row("Module", markup(spec.module))
         if spec.runtime_version:
-            spec_table.add_row("Runtime", spec.runtime_version)
+            spec_table.add_row("Runtime", markup(spec.runtime_version))
         if pkg_display:
             spec_table.add_row("Packages", pkg_display)
         if spec.env_path:
-            spec_table.add_row("Path", spec.env_path)
+            spec_table.add_row("Path", markup(spec.env_path))
         console.print(spec_table)
 
 
@@ -676,13 +694,13 @@ def show_envs(envs_dir: Any) -> None:
         print("\n--- Shellock Environments ---\n")
         for env_dir in env_dirs:
             info = _get_env_info(env_dir)
-            print(f"  {env_dir.name}")
+            print(f"  {visible(env_dir.name)}")
             if info.get("python_version"):
-                print(f"    Python:   {info['python_version']}")
+                print(f"    Python:   {visible(info['python_version'])}")
             if info.get("packages"):
-                print(f"    Packages: {', '.join(info['packages'][:8])}")
-            print(f"    Path:     {env_dir}")
-            print(f"    Activate: source {env_dir}/bin/activate")
+                print(f"    Packages: {visible(', '.join(info['packages'][:8]))}")
+            print(f"    Path:     {visible(env_dir)}")
+            print(f"    Activate: source {visible(env_dir)}/bin/activate")
             print()
         return
 
@@ -710,7 +728,7 @@ def show_envs(envs_dir: Any) -> None:
 
         pkgs = info.get("packages", [])
         if pkgs:
-            pkg_display = ", ".join(pkgs[:8])
+            pkg_display = markup(", ".join(pkgs[:8]))
             if len(pkgs) > 8:
                 pkg_display += f" [dim]+{len(pkgs) - 8} more[/]"
         else:
@@ -723,10 +741,10 @@ def show_envs(envs_dir: Any) -> None:
             activate = f"source {env_dir}/bin/activate"
 
         table.add_row(
-            env_dir.name,
-            python_ver,
+            markup(env_dir.name),
+            markup(python_ver),
             pkg_display,
-            activate,
+            markup(activate),
         )
 
     console.print(table)
@@ -742,11 +760,11 @@ def show_env_details(env_path: Any, run_pip: bool = True) -> None:
     info = _get_env_info(env_dir, run_pip)
 
     if _plain_mode():
-        print(f"\n--- Environment: {env_dir.name} ---")
-        print(f"  Python:   {info.get('python_version', '?')}")
-        print(f"  Path:     {env_dir}")
+        print(f"\n--- Environment: {visible(env_dir.name)} ---")
+        print(f"  Python:   {visible(info.get('python_version', '?'))}")
+        print(f"  Path:     {visible(env_dir)}")
         if info.get("packages"):
-            print(f"  Packages: {', '.join(info['packages'])}")
+            print(f"  Packages: {visible(', '.join(info['packages']))}")
         print()
         return
 
@@ -758,8 +776,8 @@ def show_env_details(env_path: Any, run_pip: bool = True) -> None:
     console.print()
     console.print(
         Panel(
-            f"[bold cyan]{env_dir.name}[/]",
-            subtitle=f"[dim]{env_dir}[/]",
+            f"[bold cyan]{markup(env_dir.name)}[/]",
+            subtitle=f"[dim]{markup(env_dir)}[/]",
             border_style="cyan",
             padding=(0, 2),
         )
@@ -769,8 +787,8 @@ def show_env_details(env_path: Any, run_pip: bool = True) -> None:
     table.add_column("Key", style="dim", width=14)
     table.add_column("Value")
 
-    table.add_row("Python", info.get("python_version", "?"))
-    table.add_row("Path", str(env_dir))
+    table.add_row("Python", markup(info.get("python_version", "?")))
+    table.add_row("Path", markup(env_dir))
 
     pkgs = info.get("packages", [])
     if pkgs:
@@ -778,7 +796,7 @@ def show_env_details(env_path: Any, run_pip: bool = True) -> None:
         for i in range(0, len(pkgs), 5):
             label = "Packages" if i == 0 else ""
             chunk = ", ".join(pkgs[i : i + 5])
-            table.add_row(label, chunk)
+            table.add_row(label, markup(chunk))
     else:
         table.add_row("Packages", "[dim]none installed[/]")
 
@@ -799,9 +817,10 @@ def _get_env_info(env_dir: Any, run_pip: bool = True) -> dict[str, Any]:
     # Read Python version from pyvenv.cfg
     cfg = env_dir / "pyvenv.cfg"
     if cfg.exists():
-        for line in cfg.read_text().splitlines():
-            if line.startswith("version"):
-                info["python_version"] = line.split("=", 1)[1].strip()
+        for line in cfg.read_text(errors="replace").splitlines():
+            key, equals, value = line.partition("=")
+            if equals and key.startswith("version"):
+                info["python_version"] = value.strip()
                 break
 
     # Get installed packages via pip list
@@ -838,46 +857,37 @@ def _get_env_info(env_dir: Any, run_pip: bool = True) -> dict[str, Any]:
 def show_success(message: str) -> None:
     """Display a success message."""
     if _plain_mode():
-        print(f"✓ {message}")
+        print(f"✓ {visible(message, lines=True)}")
         return
     from rich.console import Console
-    from rich.markup import escape
-    Console().print(f"  [green]✓[/] {escape(message)}")
+    Console().print(f"  [green]✓[/] {markup(message, lines=True)}")
 
 
 def show_error(message: str) -> None:
     """Display an error message."""
     if _plain_mode():
-        print(f"✗ {message}")
+        print(f"✗ {visible(message, lines=True)}")
         return
     from rich.console import Console
-    from rich.markup import escape
-    Console().print(f"  [red]✗[/] {escape(message)}")
+    Console().print(f"  [red]✗[/] {markup(message, lines=True)}")
 
 
 def show_info(message: str) -> None:
     """Display an info message."""
     if _plain_mode():
-        print(f"ℹ {message}")
+        print(f"ℹ {visible(message, lines=True)}")
         return
     from rich.console import Console
-    from rich.markup import escape
-    Console().print(f"  [dim]→[/] {escape(message)}")
+    Console().print(f"  [dim]→[/] {markup(message, lines=True)}")
 
 
 def show_warning(message: str) -> None:
     """Display a warning message."""
     if _plain_mode():
-        print(f"⚠ {message}")
+        print(f"⚠ {visible(message, lines=True)}")
         return
     from rich.console import Console
-    from rich.markup import escape
-    Console().print(f"  [yellow]⚠[/] {escape(message)}")
-
-
-def visible(text: str) -> str:
-    """Text from a saved file, with anything that could rewrite the screen spelt out."""
-    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
+    Console().print(f"  [yellow]⚠[/] {markup(message, lines=True)}")
 
 
 def show_rollback_plan(
@@ -899,7 +909,7 @@ def show_rollback_plan(
         lines.append("Stored, but will not be run:")
         for cmd, why in refused:
             lines += [f"  x {visible(cmd)}", f"    {why}"]
-    lines += notes or []
+    lines += [visible(note) for note in notes or []]
     ask = ask and bool(commands)
 
     def agreed(prompt: Any) -> bool:
@@ -907,7 +917,7 @@ def show_rollback_plan(
             return prompt().strip().lower() in ("yes", "y")
         except EOFError:  # nobody there to ask
             return False
-    title = f"undoing {visible(action_id)} ({action_type})"
+    title = f"undoing {visible(action_id)} ({visible(action_type)})"
 
     if _plain_mode():
         print(f"\nRollback: {title}")
@@ -944,10 +954,10 @@ def show_adaptive(axis: str, message: str) -> None:
     """Display an adaptive behaviour announcement — makes decisions scrutable."""
     tag = {"preferences": "ADAPT:prefs", "error-patterns": "ADAPT:errors", "system": "ADAPT:sys"}.get(axis, f"ADAPT:{axis}")
     if _plain_mode():
-        print(f"  [{tag}] {message}")
+        print(f"  [{tag}] {visible(message)}")
         return
     from rich.console import Console
-    Console().print(f"  [magenta][{tag}][/] {message}")
+    Console().print(f"  [magenta][{tag}][/] {markup(message)}")
 
 
 def prompt_activate(env_name: str) -> bool:
@@ -998,27 +1008,27 @@ def _plain_plan_display(
     replacing: str | None = None,
 ) -> None:
     """Plain-text plan display without prompting (used by --yes mode)."""
-    print(f"\n--- Environment Plan ({spec.module}) [auto-approved] ---")
-    print(f"  Name:     {spec.env_id}")
+    print(f"\n--- Environment Plan ({visible(spec.module)}) [auto-approved] ---")
+    print(f"  Name:     {visible(spec.env_id)}")
     if replacing:
-        print(f"  Replacing: {replacing}")
+        print(f"  Replacing: {visible(replacing)}")
     if spec.runtime_version:
-        print(f"  Runtime:  {spec.runtime_version}")
+        print(f"  Runtime:  {visible(spec.runtime_version)}")
     if spec.packages:
         pkgs = [p.to_install_string() for p in spec.packages]
-        print(f"  Packages: {', '.join(pkgs)}")
+        print(f"  Packages: {visible(', '.join(pkgs))}")
     if spec.env_path:
-        print(f"  Path:     {spec.env_path}")
+        print(f"  Path:     {visible(spec.env_path)}")
     if warnings:
         for w in warnings:
-            print(f"  [{w.get('level', 'info')}] {w.get('message', '')}")
+            print(f"  [{w.get('level', 'info')}] {visible(w.get('message', ''), lines=True)}")
     if commands:
         print("\n  Commands:")
         for cmd in commands:
             label = cmd.impact.value.upper()
-            print(f"    [{label}] {cmd.command}")
+            print(f"    [{label}] {visible(cmd.command)}")
     if spec.reasoning:
-        print(f"\n  {spec.reasoning}")
+        print(f"\n  {visible(spec.reasoning, lines=True)}")
     print()
 
 
@@ -1029,27 +1039,27 @@ def _plain_approval(
     replacing: str | None = None,
     default_no: bool = False,
 ) -> bool | str:
-    print(f"\n--- Environment Plan ({spec.module}) ---")
-    print(f"  Name:     {spec.env_id}")
+    print(f"\n--- Environment Plan ({visible(spec.module)}) ---")
+    print(f"  Name:     {visible(spec.env_id)}")
     if replacing:
-        print(f"  Replacing: {replacing}")
+        print(f"  Replacing: {visible(replacing)}")
     if spec.runtime_version:
-        print(f"  Runtime:  Python {spec.runtime_version}")
+        print(f"  Runtime:  Python {visible(spec.runtime_version)}")
     if spec.packages:
         pkgs = [p.to_install_string() for p in spec.packages]
-        print(f"  Packages: {', '.join(pkgs)}")
+        print(f"  Packages: {visible(', '.join(pkgs))}")
     if spec.env_path:
-        print(f"  Path:     {spec.env_path}")
+        print(f"  Path:     {visible(spec.env_path)}")
     if warnings:
         for w in warnings:
-            print(f"  [{w.get('level', 'info')}] {w.get('message', '')}")
+            print(f"  [{w.get('level', 'info')}] {visible(w.get('message', ''), lines=True)}")
     if commands:
         print("\n  Commands:")
         for cmd in commands:
             label = cmd.impact.value.upper()
-            print(f"    [{label}] {cmd.command}")
+            print(f"    [{label}] {visible(cmd.command)}")
     if spec.reasoning:
-        print(f"\n  {spec.reasoning}")
+        print(f"\n  {visible(spec.reasoning, lines=True)}")
     print()
     while True:
         choices = "yes/no/edit/explain" + (", default no" if default_no else "")
@@ -1074,16 +1084,16 @@ def _diagnosis_sections(fix: dict[str, Any], can_run: bool) -> list[tuple[str, l
     sections: list[tuple[str, list[str]]] = []
     text = fix.get("reasoning") or (fix.get("fix") if isinstance(fix.get("fix"), str) else "")
     if text:
-        sections.append(("", [text]))
+        sections.append(("", [visible(text, lines=True)]))
     commands = fix.get("commands") or []
     if commands:
         title = "Proposed:" if can_run else "Command to run yourself:"
-        sections.append((title, [f"→ {c}" for c in commands]))
+        sections.append((title, [f"→ {visible(c)}" for c in commands]))
     if fix.get("manual"):
         sections.append(("Run yourself if needed (Shellock never runs these):",
-                         [f"  {c}" for c in fix["manual"]]))
+                         [f"  {visible(c)}" for c in fix["manual"]]))
     if fix.get("docs"):
-        sections.append(("", [f"More: {fix['docs']}"]))
+        sections.append(("", [f"More: {visible(fix['docs'])}"]))
     return sections
 
 
@@ -1103,11 +1113,12 @@ def _plain_diagnosis(result: DiagnosisResult, can_run: bool = True) -> bool:
     else:
         print("\nShellock couldn't diagnose this error.")
         for s in result.suggestions:
-            print(f"  → {s}")
+            print(f"  → {visible(s)}")
         return False
 
 
 def _plain_history(actions: list[dict[str, Any]]) -> None:
     print("\n--- Project History ---")
     for a in actions:
-        print(f"  {a.get('id', '—')}  {a.get('type', '?')}  {a.get('result', '')}  {str(a.get('timestamp', ''))[:19]}")
+        print(visible(f"  {a.get('id', '—')}  {a.get('type', '?')}  {a.get('result', '')}  "
+                      f"{str(a.get('timestamp', ''))[:19]}"))

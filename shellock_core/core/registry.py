@@ -31,6 +31,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import typer
+
+from shellock_core.core import ui
+from shellock_core.core.ui import visible
 from shellock_core.core.schemas import (
     ActionEntry,
     ActionType,
@@ -83,7 +87,7 @@ def _linked(path: Path) -> bool:
 
 
 def _drop_link(path: Path) -> None:
-    logger.warning("%s is a link, so it was not followed; replacing it", path)
+    logger.warning("%s is a link, so it was not followed; replacing it", visible(path))
     path.unlink()
 
 
@@ -151,7 +155,8 @@ def load_history(project_path: str) -> ProjectHistory:
             data = json.loads(history_file.read_text())
             return ProjectHistory.model_validate(data)
         except (json.JSONDecodeError, Exception) as e:
-            logger.warning("Corrupted history.json: %s — backing up and starting fresh", e)
+            logger.warning("Corrupted history.json: %s — backing up and starting fresh",
+                           visible(e))
             _backup_corrupted(history_file)
     return ProjectHistory(project=str(Path(project_path).resolve()))
 
@@ -252,8 +257,11 @@ def load_spec(project_path: str) -> EnvSpec | None:
     """Load the active environment spec, if any."""
     spec_file = Path(project_path) / ".shellock" / "spec.json"
     if spec_file.exists() and not _linked(spec_file):
-        data = json.loads(spec_file.read_text())
-        return EnvSpec.model_validate(data)
+        try:
+            return EnvSpec.model_validate(json.loads(spec_file.read_text()))
+        except ValueError as error:  # its text quotes the file
+            ui.show_error(f".shellock/spec.json cannot be read: {visible(error)}")
+            raise typer.Exit(1) from None
     return None
 
 

@@ -694,7 +694,8 @@ def fix(
             stored_stderr = recent[0].get("failed_stderr")
             if stored_stderr:
                 error_text = stored_stderr
-                ui.show_info(f"Using error from last failed action: {error_text[:100]}")
+                ui.show_info(
+                    f"Using error from last failed action: {ui.visible(error_text[:100])}")
             else:
                 ui.show_error("Last action failed but no error output was stored.")
                 ui.show_info("Usage: shellock fix \"paste the error message here\"")
@@ -727,7 +728,8 @@ def fix(
     if occurrence_count >= 3:
         adaptive.announce_error_escalation(occurrence_count)
         if freq.get("fixes_that_worked"):
-            ui.show_info(f"Previously successful fix: {freq['fixes_that_worked'][-1]}")
+            ui.show_info("Previously successful fix: "
+                         + ui.visible(freq["fixes_that_worked"][-1]))
 
     # ── Resolution order ────────────────────────────────────────
 
@@ -945,25 +947,29 @@ def why() -> None:
         raise typer.Exit(0)
 
     spec = last_init.spec or {}
-    pkg_names = [p.get("name", "") if isinstance(p, dict) else str(p) for p in spec.get("packages", [])]
+    pkg_names = [str(p.get("name", "")) if isinstance(p, dict) else str(p)
+                 for p in spec.get("packages", [])]
 
-    lines = [f"Last environment: [bold]{spec.get('env_id', '?')}[/] ({spec.get('module', '?')} module)"]
+    lines = [f"Last environment: [bold]{ui.markup(spec.get('env_id', '?'))}[/] "
+             f"({ui.markup(spec.get('module', '?'))} module)"]
 
     if spec.get("reasoning"):
-        lines.append(f"\n[bold]Why these packages:[/]\n  {spec['reasoning']}")
+        lines.append("\n[bold]Why these packages:[/]\n  "
+                     + ui.markup(spec["reasoning"], lines=True))
 
     # Which preferences influenced it
     influenced = []
     for pkg in pkg_names:
         count = profile.preferences.get("tools", {}).get(pkg, 0)
         if count >= profile.suggestion_threshold:
-            influenced.append(f"[green]{pkg}[/] (used {count} times before — auto-suggested)")
+            influenced.append(
+                f"[green]{ui.markup(pkg)}[/] (used {count} times before — auto-suggested)")
     if influenced:
         lines.append("\n[bold]Preference-driven choices:[/]\n  " + "\n  ".join(influenced))
 
     # System context signals
     lines.append("\n[bold]Context signals detected:[/]")
-    lines.append(f"  OS: {sys_context.os} / {sys_context.arch}")
+    lines.append(f"  OS: {ui.markup(sys_context.os)} / {ui.markup(sys_context.arch)}")
     lines.append(f"  LLM: {sys_context.llm_tier.value} ({sys_context.llm_provider})")
     if sys_context.cuda_available:
         lines.append("  GPU: CUDA available")
@@ -983,11 +989,12 @@ def why() -> None:
     if not any(v >= profile.suggestion_threshold for v in profile.preferences.get("tools", {}).values()):
         lines.append("  No tools above suggestion threshold → no automatic suggestions added")
 
-    import os as _os, re as _re
+    import os as _os
+    from rich.text import Text
     if _os.environ.get("SHELLOCK_PLAIN", "").strip() in ("1", "true", "yes"):
         print("\n--- Why? ---")
         for l in lines:
-            print(" ", _re.sub(r"\[.*?\]", "", l))
+            print(" ", Text.from_markup(l).plain)  # our tags go, saved brackets stay
         print()
         return
 
