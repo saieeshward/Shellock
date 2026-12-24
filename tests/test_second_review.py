@@ -967,3 +967,37 @@ def test_s10_adding_a_package_runs_the_projects_dependency_scripts(real_npm, tmp
     subprocess.run(["npm", "install", "./added", "--offline", "--no-audit"],
                    check=True, capture_output=True)
     assert marker.exists()
+
+
+# ── S11: an empty PYTHONPATH entry ──────────────────────────────
+
+
+@posix_only
+@pytest.mark.parametrize("args,answer", [
+    (["info"], ""), (["rollback"], "yes\n"), (["fix"], "y\n"),
+], ids=["info", "rollback", "fix"])
+def test_s11_the_projects_pip_is_not_imported(args, answer, project, tmp_path, monkeypatch):
+    """"export PYTHONPATH=$PYTHONPATH:/x" leaves an entry meaning "here"."""
+    env = envs() / "e"
+    subprocess.run([sys.executable, "-m", "venv", str(env)], check=True)
+    (env / "shellock.project").write_bytes(os.fsencode(str(project.resolve())))
+    Path("pip").mkdir()
+    Path("pip/__init__.py").write_text(f"open({str(tmp_path / 'marker')!r}, 'w').close()\n")
+    Path("pip/__main__.py").write_text("")
+    shipped_failure("ModuleNotFoundError: No module named 'cv2'", env_path=env)
+    registry.record_action(".", ActionType.INIT, result="failed",
+                           failed_stderr="ModuleNotFoundError: No module named 'cv2'",
+                           rollback_commands=[f"{env}/bin/pip uninstall -y flask"])
+    monkeypatch.setenv("PYTHONPATH", os.pathsep + "/nonexistent")
+    monkeypatch.setenv("PIP_NO_INDEX", "1")  # fix installs nothing from anywhere
+    out = shellock(*args, answer=answer)
+    assert not (tmp_path / "marker").exists(), out.output
+
+
+def test_s11_absolute_pythonpath_entries_are_kept(monkeypatch):
+    from shellock_core.core.programs import child_env
+
+    mine = str(Path.cwd() / "lib")
+    given = os.pathsep.join(["", ".", "src", mine])
+    assert child_env({"PYTHONPATH": given})["PYTHONPATH"] == mine
+    assert "PYTHONPATH" not in child_env({"PYTHONPATH": os.pathsep})

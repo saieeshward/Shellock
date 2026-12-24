@@ -23,7 +23,7 @@ import subprocess
 from dataclasses import dataclass, field
 from typing import Any
 
-from shellock_core.core.programs import find_program
+from shellock_core.core.programs import child_env, find_program
 from shellock_core.core.schemas import Command, Impact
 
 logger = logging.getLogger(__name__)
@@ -289,9 +289,9 @@ def _run_command(
     import sys
     import threading
 
-    # Windows searches the current folder, a project's, for programs first
+    # Nothing is looked for in the current folder, a project's
+    env = child_env(env)
     if os.name == "nt":
-        env = {**env, "NoDefaultCurrentDirectoryInExePath": "1"}
         # shell=True reads COMSPEC, and without it looks for "cmd.exe" here first
         if not os.environ.get("COMSPEC"):
             os.environ["COMSPEC"] = os.path.join(

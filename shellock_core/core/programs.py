@@ -45,6 +45,12 @@ def child_env(env: dict[str, str] | None = None) -> dict[str, str]:
     # npm's update check asks the registry a project's .npmrc names, and puts
     # the environment variables written in that address into the request
     env["npm_config_update_notifier"] = "false"
+    # An empty entry, as "PYTHONPATH=$PYTHONPATH:/x" leaves, is the current
+    # folder: a project's "pip" there would be imported instead of pip
+    if "PYTHONPATH" in env:
+        entries = env.pop("PYTHONPATH").split(os.pathsep)
+        if kept := os.pathsep.join(e for e in entries if os.path.isabs(e)):
+            env["PYTHONPATH"] = kept
     if os.name == "nt":
         env["NoDefaultCurrentDirectoryInExePath"] = "1"
     return env
