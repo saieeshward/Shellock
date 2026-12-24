@@ -595,7 +595,8 @@ def _env_commands(commands: list[str], spec: "EnvSpec | None", module_name: str)
     if spec.module != "python" or not spec.env_path:
         return None
     pip = _env_pip(spec.env_path)
-    if not pip.exists():
+    # A path with control characters could not be shown as it is
+    if not pip.exists() or not str(pip).isprintable():
         return None
     from shellock_core.core.dispatcher import quote
 
@@ -610,6 +611,12 @@ def _env_commands(commands: list[str], spec: "EnvSpec | None", module_name: str)
     return [in_environment(c) for c in commands]
 
 
+def _venvs_to_make(commands: list[str]) -> list[str]:
+    """The folders these commands would newly create an environment in."""
+    made = (re.search(r"\s-m venv ([\w.-]+)$", c) for c in commands)
+    return [m.group(1) for m in made if m and not os.path.lexists(m.group(1))]
+
+
 @app.command()
 def fix(
     error_text: Optional[str] = typer.Argument(
@@ -618,6 +625,7 @@ def fix(
 ) -> None:
     """Diagnose and fix environment errors using the adaptive loop."""
     from shellock_core.core import adaptive, context, dispatcher, registry, ui
+    from shellock_core.core.environments import is_trusted, record_created
     from shellock_core.core.llm import LLMClient
     from shellock_core.core.module_loader import get_module
     from shellock_core.modules.python.packages import screen_fix
@@ -772,14 +780,26 @@ def fix(
     runnable = _env_commands(proposed, spec, module_name) if proposed else None
     # What is shown before asking is what will run; the record keeps the plain form
     shown = diagnosis
+    # The saved files of a downloaded project can point env_path at its own pip
+    trusted = bool(spec and spec.env_path) and is_trusted(spec.env_path)
+    env_pip_used = runnable is not None and runnable != proposed
     if runnable is not None:
-        shown = diagnosis.model_copy(update={"fix": {**diagnosis.fix, "commands": runnable}})
+        view = {**diagnosis.fix, "commands": runnable}
+        if env_pip_used and not trusted:
+            view["unverified"] = True  # the default answer becomes no
+            view["reasoning"] = (
+                f"{view.get('reasoning') or ''} The environment at {spec.env_path} "
+                "was not made by Shellock on this computer, and a downloaded project "
+                "can bring its own. Say yes only if you know it is yours."
+            ).strip()
+        shown = diagnosis.model_copy(update={"fix": view})
     should_apply = ui.show_diagnosis(shown, can_run=runnable is not None)
 
     if should_apply:
         fix_commands = runnable
-        # Snapshot before applying fix
-        if spec.env_path:
+        # Snapshot before applying fix. It runs the environment's pip, so only
+        # in a trusted one, or one whose pip was just shown and approved
+        if spec.env_path and (trusted or env_pip_used):
             snap = registry.save_snapshot(spec.env_path, label="pre-fix")
             if snap:
                 ui.show_info(f"Snapshot saved: {snap.name}")
@@ -795,7 +815,11 @@ def fix(
             ui.show_error("Every proposed command was blocked by the safety rules. Nothing was run.")
             raise typer.Exit(1)
 
+        new_venvs = _venvs_to_make(fix_commands)
         result = dispatcher.execute_commands(validated, cwd=cwd)
+        for folder in new_venvs:
+            if result.all_succeeded and Path(folder).is_dir():
+                record_created(folder)
 
         # Derive rollback commands: pip install X → pip uninstall -y X
         fix_rollback_cmds = []
@@ -1265,6 +1289,7 @@ def info(
 ) -> None:
     """Show detailed info about an environment."""
     from shellock_core.core import registry, ui
+    from shellock_core.core.environments import is_trusted
 
     if env_name:
         env_path = Path.home() / ".shellock" / "envs" / env_name
@@ -1282,7 +1307,11 @@ def info(
         ui.show_error(f"Environment '{env_name}' not found at {env_path}")
         raise typer.Exit(1)
 
-    ui.show_env_details(env_path)
+    # Listing packages runs the environment's pip
+    run_pip = is_trusted(env_path)
+    ui.show_env_details(env_path, run_pip=run_pip)
+    if not run_pip:
+        ui.show_info("Packages are not listed: Shellock did not make this environment here.")
 
     # Show lock file info if present
     lock_file = env_path / "shellock.lock"

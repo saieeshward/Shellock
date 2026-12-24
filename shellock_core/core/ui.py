@@ -735,12 +735,12 @@ def show_envs(envs_dir: Any) -> None:
     console.print(f"  [dim]Use:[/] shellock use <name> [dim]for details[/]\n")
 
 
-def show_env_details(env_path: Any) -> None:
+def show_env_details(env_path: Any, run_pip: bool = True) -> None:
     """Show detailed info about a single environment."""
     from pathlib import Path
 
     env_dir = Path(env_path)
-    info = _get_env_info(env_dir)
+    info = _get_env_info(env_dir, run_pip)
 
     if _plain_mode():
         print(f"\n--- Environment: {env_dir.name} ---")
@@ -787,7 +787,7 @@ def show_env_details(env_path: Any) -> None:
     console.print()
 
 
-def _get_env_info(env_dir: Any) -> dict[str, Any]:
+def _get_env_info(env_dir: Any, run_pip: bool = True) -> dict[str, Any]:
     """Extract info from a venv directory (Python version, installed packages)."""
     from pathlib import Path
     import subprocess
@@ -808,7 +808,7 @@ def _get_env_info(env_dir: Any) -> dict[str, Any]:
     if not pip_path.exists():
         pip_path = env_dir / "Scripts" / "pip.exe"
 
-    if pip_path.exists():
+    if run_pip and pip_path.exists():
         try:
             proc = subprocess.run(
                 [str(pip_path), "list", "--format=columns"],
