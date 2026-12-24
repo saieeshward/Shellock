@@ -305,12 +305,11 @@ _PYTHON = re.compile(r"python(3(\.\d+)?)?")
 # The only package commands taken from someone else: these verbs, then names
 _VERBS = {
     "pip": {"install", "uninstall"},
-    "pip3": {"install", "uninstall"},
     "npm": {"install", "i", "add", "uninstall"},
     "yarn": {"add", "remove"},
     "pnpm": {"install", "add", "remove"},
 }
-_MANAGERS = {"python": {"pip", "pip3"}, "node": {"npm", "yarn", "pnpm"}}
+_MANAGERS = {"python": {"pip"}, "node": {"npm", "yarn", "pnpm"}}
 
 
 def check_name(name: str, project_path: str) -> tuple[str | None, str]:
@@ -346,6 +345,8 @@ def _screen_command(command: str, module: str, project_path: str) -> tuple[str |
             return shlex.join(words), ""
         if words[1:3] == ["-m", "pip"]:
             words = ["pip", *words[3:]]
+    if module == "python" and words and words[0] == "pip3":
+        words[0] = "pip"  # only "pip" is turned into the environment's own
     if module == "node" and words == ["npm", "init", "-y"]:
         return shlex.join(words), ""
     if (len(words) < 2 or words[0] not in _MANAGERS.get(module, ())

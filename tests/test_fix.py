@@ -3,7 +3,7 @@
 import pytest
 from typer.testing import CliRunner
 
-from shellock_core.cli import app
+from shellock_core.cli import _env_commands, app
 from shellock_core.core import dispatcher, registry
 from shellock_core.core.schemas import EnvSpec, LLMTier
 
@@ -69,6 +69,61 @@ def test_inside_an_environment_uses_its_pip(monkeypatch, tmp_path):
     out = fix("ModuleNotFoundError: No module named 'cv2'", "y\n")
     assert out.exit_code == 0, out.output
     assert ran == [f"{env}/bin/pip install opencv-python"]
+
+
+def environment(monkeypatch, tmp_path, module="python"):
+    """A saved environment with a pip; returns (its path, the commands that ran)."""
+    env = tmp_path / "env"
+    (env / "bin").mkdir(parents=True)
+    (env / "bin" / "pip").write_text("")
+    registry.save_spec(".", EnvSpec(env_id="e", module=module, env_path=str(env)))
+    monkeypatch.setattr("shellock_core.core.onboarding.needs_onboarding", lambda: False)
+    ran = []
+    monkeypatch.setattr(dispatcher, "_run_command", lambda c, *a: ran.append(c) or
+                        dispatcher.CommandResult(c, 0, "", "", True))
+    return env, ran
+
+
+UNKNOWN = "frobnication in build.py failed with code 7"  # nothing built in knows it
+
+
+def suggested_by(source, monkeypatch, command):
+    """Make the AI, or an earlier stored fix, answer UNKNOWN with *command*."""
+    answer = {"action": "install", "commands": [command]}
+    if source == "stored":
+        registry.save_learned_fix(registry.fingerprint_error(UNKNOWN), answer, UNKNOWN)
+    else:
+        monkeypatch.setattr("shellock_core.core.llm.LLMClient.is_available", lambda self: True)
+        monkeypatch.setattr("shellock_core.core.llm.LLMClient.diagnose_error",
+                            lambda self, **kwargs: {"diagnosed": True, "fix": answer})
+
+
+@pytest.mark.parametrize("source", ["ai", "stored"])
+def test_pip3_from_someone_else_uses_the_environments_pip(source, monkeypatch, tmp_path):
+    env, ran = environment(monkeypatch, tmp_path)
+    suggested_by(source, monkeypatch, "pip3 install flask")
+    out = fix(UNKNOWN, "y\n")
+    assert out.exit_code == 0, out.output
+    assert ran == [f"{env}/bin/pip install flask"]
+
+
+@pytest.mark.parametrize("source", ["ai", "stored"])
+def test_pip3_is_not_run_without_a_python_environment(source, monkeypatch, tmp_path):
+    _, ran = environment(monkeypatch, tmp_path, module="node")
+    suggested_by(source, monkeypatch, "pip3 install flask")
+    out = fix(UNKNOWN, "y\n")
+    assert "Apply fix?" not in out.output
+    assert ran == []
+
+
+@pytest.mark.parametrize("command", [
+    "pip3 install flask", "pip3.11 install flask", "pip.exe install flask",
+    "/usr/bin/pip install flask", "python3 -m pip install flask",
+    "python3.11 -m pip install flask",
+])
+def test_no_other_form_of_pip_is_runnable(command, tmp_path):
+    spec = EnvSpec(env_id="e", module="python", env_path=str(tmp_path))
+    assert _env_commands([command], spec, "python") is None
 
 
 def test_dry_run_asks_nothing(monkeypatch):

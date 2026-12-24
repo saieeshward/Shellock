@@ -509,15 +509,26 @@ def _module_for_error(error_text: str, cwd: str, default: str | None) -> str:
     return detected[0].name if detected else "python"
 
 
+# pip however it is spelt, at the start of a command
+_PIP_PROGRAM = re.compile(
+    r"""^["']?(?:[^\s"']*[\\/])?(?:pip[\d.]*(?:\.exe)?|python[\d.]*(?:\.exe)?["']?\s+-m\s+pip)(?=["'\s]|$)"""
+)
+
+
 def _env_commands(commands: list[str], spec: "EnvSpec | None", module_name: str) -> list[str] | None:
     """The commands as Shellock may run them here, or None if it may not.
 
-    Python packages only ever go into the project's own environment.
+    pip only ever runs from the project's own Python environment.
     """
     if spec is None:
         return None
-    if module_name != "python" or not any(c.startswith("pip ") for c in commands):
+    pip_commands = [c for c in commands if _PIP_PROGRAM.match(c)]
+    if not pip_commands:
         return commands
+    # Only a plain "pip ..." can be pointed at the environment; any other form
+    # could run a pip from somewhere else
+    if not all(c.startswith("pip ") for c in pip_commands):
+        return None
     if spec.module != "python" or not spec.env_path:
         return None
     windows = os.name == "nt"
