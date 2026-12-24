@@ -286,7 +286,8 @@ def _run_command(
                 # Stream live to terminal (dimmed)
                 try:
                     from rich.console import Console
-                    Console().print(f"    [dim]{line.rstrip()}[/]")
+                    from rich.markup import escape
+                    Console().print(f"    [dim]{escape(line.rstrip())}[/]")
                 except ImportError:
                     print(f"    {line.rstrip()}")
 
@@ -329,7 +330,8 @@ def _show_progress(step: int, total: int, description: str) -> None:
     """Show execution progress."""
     try:
         from rich.console import Console
-        Console().print(f"  [dim][{step}/{total}][/] {description}...", end="")
+        from rich.markup import escape
+        Console().print(f"  [dim]\\[{step}/{total}][/] {escape(description)}...", end="")
     except ImportError:
         print(f"  [{step}/{total}] {description}...", end="")
 

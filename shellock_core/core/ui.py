@@ -263,6 +263,7 @@ def prompt_edit_spec(spec: EnvSpec) -> EnvSpec:
     from pathlib import Path as _Path
 
     from rich.console import Console
+    from rich.markup import escape
 
     console = Console()
     console.print()
@@ -270,19 +271,20 @@ def prompt_edit_spec(spec: EnvSpec) -> EnvSpec:
     console.print()
 
     # Name
-    new_id = console.input(f"  [bold]Name[/]     [{spec.env_id}]: ").strip()
+    new_id = console.input(f"  [bold]Name[/]     \\[{spec.env_id}]: ").strip()
     if new_id:
         spec.env_id = _sanitize_name(new_id)
         spec.env_path = str(_Path.home() / ".shellock" / "envs" / spec.env_id)
 
     # runtime_version
-    new_runtime = console.input(f"  [bold]Runtime[/]  [{spec.runtime_version or 'auto'}]: ").strip()
+    new_runtime = console.input(
+        f"  [bold]Runtime[/]  \\[{escape(spec.runtime_version or 'auto')}]: ").strip()
     if new_runtime:
         spec.runtime_version = new_runtime
 
     # packages
     current_pkgs = ", ".join(p.to_install_string() for p in spec.packages) if spec.packages else "none"
-    console.print(f"  [dim]Packages: {current_pkgs}[/]")
+    console.print(f"  [dim]Packages: {escape(current_pkgs)}[/]")
     new_pkgs = console.input("  [bold]Packages[/] (comma-separated, or Enter to keep): ").strip()
     if new_pkgs:
         parsed = [_parse_package_string(p) for p in new_pkgs.split(",")]
@@ -500,8 +502,10 @@ def show_diagnosis(result: DiagnosisResult, can_run: bool = True) -> bool:
             )
         )
         if result.suggestions:
+            from rich.markup import escape
+
             for s in result.suggestions:
-                console.print(f"  [dim]→[/] {s}")
+                console.print(f"  [dim]→[/] {escape(s)}", highlight=False)
         if result.resources:
             console.print()
             for r in result.resources:
