@@ -843,3 +843,21 @@ def test_s7_a_file_that_does_not_parse_is_reported_harmlessly(name, monkeypatch,
     for char in RAW:
         assert char not in caplog.text
     assert name in out.output + caplog.text
+
+
+# ── S8: the path shown is the path removed ──────────────────────
+
+
+@pytest.mark.skipif(not Path("/proc/self/cwd").exists(), reason="needs Linux /proc")
+def test_s8_a_removal_is_shown_and_run_as_where_it_leads():
+    """"rm -rf .../build/py-fastapi" looked like a folder of the project."""
+    env = environment("py-fastapi", "/somewhere/else")
+    Path("build").symlink_to("../home/.shellock/envs")
+    registry.record_action(
+        ".", ActionType.INIT,
+        rollback_commands=["rm -rf /proc/self/cwd/build/py-fastapi"])
+    out = shellock("rollback", answer="no\n")
+    assert f"! rm -rf {env.resolve()}" in out.output, out.output
+    assert env.is_dir()
+    out = shellock("rollback", answer="yes\n")  # the real rm
+    assert out.exit_code == 0 and not env.exists(), out.output

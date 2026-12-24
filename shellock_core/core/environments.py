@@ -55,7 +55,7 @@ def real_env(path: str | Path) -> str | None:
 
 
 def removable(path: str) -> Path | None:
-    """*path* if it is one environment in Shellock's folder, else None.
+    """Where *path* is, if it is one environment in Shellock's folder, else None.
 
     A rollback may remove nothing else: not the folder, not above it, not
     through a link that leads elsewhere.
@@ -66,7 +66,8 @@ def removable(path: str) -> Path | None:
     folder, parent, real = _real(envs_dir()), _real(entry.parent), _real(entry)
     if folder is None or real is None or parent != folder or real.parent != folder:
         return None
-    return entry
+    # As it leads, not as written: what is shown is then what is removed
+    return Path(real_env(entry.parent)) / entry.name
 
 
 def _real(path: str | Path) -> Path | None:
