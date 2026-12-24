@@ -264,8 +264,9 @@ def init(
 
     # Package names written by the AI pass the same checks as the ones in fix
     screened_notes: list[str] = []
-    if active_module.name == "python" and llm_wrote_spec:
-        spec_dict["packages"], screened_notes = screen_packages(spec_dict.get("packages", []), cwd)
+    if llm_wrote_spec:
+        spec_dict["packages"], screened_notes = screen_packages(
+            spec_dict.get("packages", []), cwd, active_module.name)
 
     # Build the EnvSpec
     try:

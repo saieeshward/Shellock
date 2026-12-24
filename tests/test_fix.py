@@ -198,6 +198,25 @@ def test_init_yes_does_not_install_an_unverified_package(monkeypatch):
     assert isinstance(out.exception, SystemExit)
 
 
+def planned_commands(output):
+    """The commands in a plain-mode plan preview."""
+    return [line.split("] ", 1)[1] for line in output.splitlines()
+            if line.startswith(("    [SAFE]", "    [CAUTION]"))]
+
+
+def test_init_screens_ai_written_node_packages(monkeypatch):
+    ai_writes(monkeypatch, packages=[
+        {"name": "fs"}, {"name": "utils"}, {"name": "attacker/repo"},
+        {"name": "got", "version": "1; touch pwned"},
+        {"name": "express", "version": ">=4"},
+    ])
+    out = CliRunner().invoke(app, ["init", "api", "--module", "node", "--name", "e", "--dry-run"])
+    assert out.exit_code == 0, out.output
+    assert planned_commands(out.output) == ["npm init -y", "npm install 'express@>=4'"]
+    for left_out in ("fs", "utils", "attacker/repo", "got"):
+        assert f"Left out '{left_out}" in out.output
+
+
 def ai_writes(monkeypatch, **spec):
     """Make the AI answer init with *spec*."""
     monkeypatch.setattr("shellock_core.core.onboarding.needs_onboarding", lambda: False)

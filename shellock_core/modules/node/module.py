@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -282,11 +283,12 @@ class NodeModule(ShellockModule):
                 else:
                     pkg_names.append(str(p))
 
+            quoted = " ".join(shlex.quote(n) for n in pkg_names)
             commands.append({
-                "command": f"npm install {' '.join(pkg_names)}",
+                "command": f"npm install {quoted}",
                 "impact": "safe",
                 "description": f"Install: {', '.join(pkg_names)}",
-                "rollback_command": f"npm uninstall {' '.join(pkg_names)}",
+                "rollback_command": f"npm uninstall {quoted}",
             })
 
         return commands

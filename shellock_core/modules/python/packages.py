@@ -479,11 +479,25 @@ def screen_fix(fix: dict[str, Any], module: str, project_path: str) -> dict[str,
     return screened
 
 
-def screen_packages(specs: list[Any], project_path: str) -> tuple[list[dict[str, Any]], list[str]]:
-    """The same checks for the packages of an AI-written Python environment."""
+def screen_packages(
+    specs: list[Any], project_path: str, module: str = "python"
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """The same checks for the packages of an AI-written environment."""
     kept, notes = [], []
     for item in specs:
         item = dict(item) if isinstance(item, dict) else {"name": str(item)}
+        if module == "node":
+            word = str(item.get("name", "")).strip()
+            if item.get("version"):
+                word += f"@{item['version']}"
+            checked, why = check_npm(word, project_path)
+            if checked is None:
+                notes.append(f"Left out '{word}'. {why}")
+                continue
+            name, _, version = checked[1:].partition("@")
+            item.update(name=checked[:1] + name, version=version or None, extras=[])
+            kept.append(item)
+            continue
         requirement = _REQUIREMENT.match(str(item.get("name", "")).strip())
         name, why = (check_name(requirement.group(1), project_path) if requirement
                      else (None, f"'{item.get('name')}' is not a package name."))
