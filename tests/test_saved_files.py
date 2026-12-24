@@ -174,7 +174,7 @@ def test_a_venv_that_was_already_there_is_not_recorded(home, monkeypatch):
     shellock("fix", "error: externally-managed-environment", answer="y\n")
     saved_spec(".venv")
     shellock("fix", IMPORT_ERROR, answer="\n")
-    assert ran == ["python3 -I -m venv .venv"]
+    assert ran == []  # not even the venv: it would run what is in that folder
 
 
 def test_info_does_not_run_a_pip_the_project_brought(monkeypatch):

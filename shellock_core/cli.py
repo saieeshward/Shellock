@@ -615,6 +615,23 @@ def _env_commands(commands: list[str], spec: "EnvSpec | None", module_name: str)
     return [in_environment(c) for c in commands]
 
 
+def _venv_over(commands: list[str]) -> str | None:
+    """What one of these would make an environment in, if something is there.
+
+    venv keeps what it finds: a shipped .pth file or "python3" then runs.
+    """
+    from shellock_core.core.rollback import _words
+
+    for command in commands:
+        words = _words(command)
+        for at, word in enumerate(words):
+            if word == "venv" and words[at - 1] in ("-m", "uv"):
+                for target in words[at + 1:]:
+                    if not target.startswith("-") and os.path.lexists(target):
+                        return target
+    return None
+
+
 @app.command()
 def fix(
     error_text: Optional[str] = typer.Argument(
@@ -780,6 +797,15 @@ def fix(
     # Show diagnosis and ask to apply
     proposed = (diagnosis.fix or {}).get("commands") or []
     runnable = _env_commands(proposed, spec, module_name) if proposed else None
+    taken = _venv_over(runnable or [])
+    if taken:
+        ui.show_info(str(diagnosis.fix.get("reasoning") or ""))
+        ui.show_warning(
+            f"'{taken}' already exists. Making an environment over it could run files "
+            "that are inside it, so Shellock does not. If you did not make it, delete "
+            "it and run fix again."
+        )
+        raise typer.Exit(1)
     # What is shown before asking is what will run; the record keeps the plain form
     shown = diagnosis
     # The saved files of a downloaded project can point env_path at its own pip
