@@ -136,14 +136,21 @@ def linked_note(path: str) -> str:
 # a project's saved files cannot write.
 _OWNER = "shellock.project"
 
+def _record_of(project: str) -> bytes:
+    """The path's own bytes: it need not be text the locale can write."""
+    return os.fsencode(str(_real(project)))
+
 
 def note_project(env_path: str | Path, project: str) -> None:
     if is_trusted(env_path) and Path(env_path).is_dir():
-        (Path(env_path) / _OWNER).write_text(str(_real(project)))
+        try:
+            (Path(env_path) / _OWNER).write_bytes(_record_of(project))
+        except OSError:
+            pass  # without it, fix and rollback ask before changing this one
 
 
 def made_for(env_path: str | Path, project: str) -> bool:
     try:
-        return (Path(env_path) / _OWNER).read_text() == str(_real(project))
+        return (Path(env_path) / _OWNER).read_bytes() == _record_of(project)
     except (OSError, ValueError):
         return False

@@ -861,3 +861,49 @@ def test_s8_a_removal_is_shown_and_run_as_where_it_leads():
     assert env.is_dir()
     out = shellock("rollback", answer="yes\n")  # the real rm
     assert out.exit_code == 0 and not env.exists(), out.output
+
+
+# ── S9: recording which project an environment is for ───────────
+
+# The real command in its own Python; only the internet check is turned off
+SHELLOCK = """
+from shellock_core.core import context, onboarding
+context._has_internet = lambda *a, **k: False
+onboarding.needs_onboarding = lambda: False
+from shellock_core.cli import app
+app()
+"""
+ASCII_LOCALE = {"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+
+
+def real_shellock(cwd, *args, **env):
+    return subprocess.run(
+        [sys.executable, "-c", SHELLOCK, *args], cwd=cwd, capture_output=True,
+        env={**os.environ, "SHELLOCK_PLAIN": "1", "PYTHONIOENCODING": "utf-8", **env})
+
+
+@posix_only
+@pytest.mark.parametrize("name,locale", [
+    (b"project-\xff", {}), ("项目".encode(), ASCII_LOCALE),
+], ids=["not-utf-8", "ascii-locale"])
+def test_s9_init_survives_a_project_path_it_cannot_encode(name, locale, tmp_path):
+    weird = os.path.join(os.fsencode(tmp_path), name)
+    os.mkdir(weird)
+    done = real_shellock(weird, "init", "empty project", "--template", "--name", "e",
+                         "--yes", **locale)
+    assert done.returncode == 0, done.stderr[-2000:]
+    saved = os.path.join(weird, b".shellock")
+    assert {b"spec.json", b"history.json"} <= set(os.listdir(saved))
+    # the record still matches, so --yes removes what init made here
+    done = real_shellock(weird, "rollback", "--yes", **locale)
+    assert done.returncode == 0, done.stdout[-2000:]
+    assert not (envs() / "e").exists()
+
+
+@posix_only
+def test_s9_init_survives_a_record_it_cannot_write(project):
+    (envs() / "e" / "shellock.project").mkdir(parents=True)  # in the way
+    done = real_shellock(project, "init", "empty project", "--template", "--name", "e",
+                         "--yes")
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert Path(".shellock/spec.json").exists()
