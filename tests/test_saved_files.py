@@ -529,3 +529,26 @@ def test_warnings_show_brackets_as_written_and_the_action_is_recorded(folder, mo
     # rich wraps the line, so compare without whitespace
     assert "uvicorn[standard]''cannotbeundone" in "".join(out.output.split())
     assert registry.get_recent_actions(".", n=1)
+
+
+def test_a_partial_rollback_says_which_environment_is_gone(home, monkeypatch):
+    env = envs(home) / "e"
+    env.mkdir()
+    saved_spec(env)
+    saved_rollback("touch owned", f"rm -rf {env}")
+    monkeypatch.setattr(dispatcher, "_run_command", lambda c, *a: shutil.rmtree(env) or
+                        dispatcher.CommandResult(c, 0, "", "", True))
+    out = shellock("rollback", answer="yes\n")
+    assert out.exit_code == 1, out.output
+    assert f"{env} was removed, but spec.json still names it" in out.output
+
+
+def test_a_complete_rollback_says_nothing_about_it(home, monkeypatch):
+    env = envs(home) / "e"
+    env.mkdir()
+    saved_spec(env)
+    saved_rollback(f"rm -rf {env}")
+    monkeypatch.setattr(dispatcher, "_run_command", lambda c, *a: shutil.rmtree(env) or
+                        dispatcher.CommandResult(c, 0, "", "", True))
+    out = shellock("rollback", answer="yes\n")
+    assert "still names it" not in out.output

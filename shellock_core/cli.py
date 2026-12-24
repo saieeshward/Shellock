@@ -1096,6 +1096,13 @@ def rollback(
                 pass
             registry.save_profile(profile)
 
+    if not complete:  # spec.json was left alone: is its environment still there?
+        kept = registry.load_spec(cwd)
+        if kept and kept.env_path and any(
+                r.success and r.command.startswith(("rm ", "rmdir "))
+                for r in rollback_result.results) and not os.path.isdir(kept.env_path):
+            ui.show_warning(f"{kept.env_path} was removed, but spec.json still names it.")
+
     # Record this rollback in history
     outcome = "success" if complete else "partial"
     registry.record_action(
