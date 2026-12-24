@@ -89,7 +89,7 @@ def is_trusted(env_path: str | Path) -> bool:
 
 
 _NPM_FILES = ("package.json", "package-lock.json", "npm-shrinkwrap.json",
-              "node_modules/.package-lock.json")
+              "yarn.lock", "node_modules/.package-lock.json")
 
 
 def linked_npm_path(project: str = ".") -> str | None:

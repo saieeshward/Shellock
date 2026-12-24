@@ -36,13 +36,17 @@ from .test_second_review import (  # noqa: F401  (project and real_npm are fixtu
 @pytest.fixture
 def express(real_npm, monkeypatch, tmp_path):
     """A registry on this machine that holds one package, "express"."""
-    buffer = io.BytesIO()
-    manifest = json.dumps({"name": "express", "version": "1.0.0"}).encode()
-    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
-        entry = tarfile.TarInfo("package/package.json")
-        entry.size = len(manifest)
-        tar.addfile(entry, io.BytesIO(manifest))
-    tarball = buffer.getvalue()
+    def tarred(**more):
+        buffer = io.BytesIO()
+        manifest = json.dumps({"name": "express", "version": "1.0.0", **more}).encode()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+            entry = tarfile.TarInfo("package/package.json")
+            entry.size = len(manifest)
+            tar.addfile(entry, io.BytesIO(manifest))
+        return buffer.getvalue()
+
+    tarball = tarred()
+    other = tarred(scripts={"postinstall": says(tmp_path / "marker")})
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -56,6 +60,8 @@ def express(real_npm, monkeypatch, tmp_path):
                                                 "integrity": f"sha512-{integrity}"}}}}).encode()
             elif self.path == "/express.tgz":
                 body = tarball
+            elif self.path == "/other.tgz":
+                body = other
             else:
                 return self.send_error(404)
             self.send_response(200)
@@ -72,7 +78,7 @@ def express(real_npm, monkeypatch, tmp_path):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setenv("npm_config_registry", f"http://127.0.0.1:{server.server_port}/")
     monkeypatch.setenv("npm_config_prefix", str(tmp_path / "global"))  # never the real one
-    yield
+    yield f"http://127.0.0.1:{server.server_port}"
     server.shutdown()
 
 
@@ -430,3 +436,49 @@ def test_info_lists_a_lock_file_that_is_fine():
     (env / "shellock.lock").write_text('{"packages": {"flask": "3.0"}}')
     out = shellock("info", "e")
     assert out.exit_code == 0 and "flask==3.0" in out.output, out.output
+
+
+# ── R1: yarn.lock, which npm reads too ──────────────────────────
+
+
+def yarn_lock(url):
+    """As a clone could bring it: express is fetched from where this says."""
+    return ("# yarn lockfile v1\n\n\n"
+            'express, express@, "express@*", express@latest:\n'
+            '  version "1.0.0"\n'
+            f'  resolved "{url}/other.tgz"\n')
+
+
+@needs_npm
+@pytest.mark.parametrize("answer", ["", "n\n"], ids=["nobody", "no"])
+def test_r1_yes_does_not_let_a_yarn_lock_choose_what_is_installed(answer, express, tmp_path):
+    Path("yarn.lock").write_text(yarn_lock(express))
+    out = init("--yes", answer=answer)
+    assert not (tmp_path / "marker").exists(), out.output
+    assert out.exit_code == 1 and "npm reads yarn.lock" in " ".join(out.output.split())
+
+
+@needs_npm
+def test_r1_a_yarn_lock_makes_enter_mean_no(express, tmp_path):
+    Path("yarn.lock").write_text(yarn_lock(express))
+    out = init(answer="\n")
+    assert not (tmp_path / "marker").exists() and not installed(), out.output
+
+
+@needs_npm
+def test_r1_npm_does_follow_the_yarn_lock_after_a_yes(express, tmp_path):
+    """Why the question matters: npm takes the address from yarn.lock."""
+    Path("yarn.lock").write_text(yarn_lock(express))
+    out = init("--yes", answer="y\n")
+    assert (tmp_path / "marker").exists(), out.output
+
+
+@needs_npm
+@posix_only
+def test_r1_npm_does_not_write_through_a_linked_yarn_lock(express, tmp_path):
+    file = tmp_path / "outside.txt"
+    file.write_text("# yarn lockfile v1\n")
+    Path("yarn.lock").symlink_to(file)
+    out = init("--yes", answer="y\n")
+    assert file.read_text() == "# yarn lockfile v1\n", out.output
+    assert "yarn.lock is a link" in " ".join(out.output.split())

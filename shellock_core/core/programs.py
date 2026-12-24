@@ -41,7 +41,7 @@ def find_program(name: str) -> str | None:
 
 # What npm reads in a project: settings, scripts, dependencies and locked addresses
 NPM_FILES = (".npmrc", "package.json", "package-lock.json", "npm-shrinkwrap.json",
-             "node_modules")
+             "yarn.lock", "node_modules")
 
 
 def npm_files(names: tuple[str, ...] = NPM_FILES) -> list[str]:
