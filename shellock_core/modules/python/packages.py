@@ -461,7 +461,7 @@ def _screen_command(
     # A bare "npm install" installs what package.json lists; nothing else may be empty
     if not named and (removing or module != "node"):
         return None, refused, []
-    return shlex.join(checked).replace("'[", "[").replace("]'", "]"), "", unverified
+    return shlex.join(checked), "", unverified
 
 
 def screen_fix(fix: dict[str, Any], module: str, project_path: str) -> dict[str, Any]:

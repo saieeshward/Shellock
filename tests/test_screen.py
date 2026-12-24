@@ -1,5 +1,7 @@
 """Package names from the AI or from stored fixes pass the same checks."""
 
+import shlex
+
 import pytest
 
 from shellock_core.core import dispatcher
@@ -162,3 +164,11 @@ def test_version_conflict_with_an_unlisted_name_is_unverified():
     assert conflict("zorgle")["unverified"] is True
     assert conflict("zorgle")["commands"] == ["pip install --upgrade zorgle"]
     assert not conflict("numpy").get("unverified")
+
+
+@pytest.mark.parametrize("requirement", [
+    "uvicorn[standard]", "uvicorn[standard]>=0.20", "fastapi[all]",
+])
+def test_extras_survive_screening(requirement, tmp_path):
+    [command] = screen([f"pip install {requirement}"], tmp_path)
+    assert shlex.split(command) == ["pip", "install", requirement]

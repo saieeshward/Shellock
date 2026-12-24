@@ -198,6 +198,14 @@ def test_init_yes_does_not_install_an_unverified_package(monkeypatch):
     assert isinstance(out.exception, SystemExit)
 
 
+@pytest.mark.parametrize("source", ["ai", "stored"])
+def test_a_fix_with_extras_runs_as_one_argument(source, monkeypatch, tmp_path):
+    env, ran = environment(monkeypatch, tmp_path)
+    suggested_by(source, monkeypatch, "pip install uvicorn[standard]")
+    out = fix(UNKNOWN, "y\n")
+    assert ran == [f"{env}/bin/pip install 'uvicorn[standard]'"], out.output
+
+
 def planned_commands(output):
     """The commands in a plain-mode plan preview."""
     return [line.split("] ", 1)[1] for line in output.splitlines()
