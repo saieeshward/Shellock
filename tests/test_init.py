@@ -73,3 +73,20 @@ def test_conflict_check_runs_only_the_environments_pip(monkeypatch, tmp_path):
     (tmp_path / "bin" / "pip").write_text("")
     _check_conflicts(spec, PythonModule())
     assert ran[0][0] == str(tmp_path / "bin" / "pip")
+
+
+def test_the_plan_shows_extras_as_they_will_run(monkeypatch, capsys):
+    from shellock_core.core import ui
+    from shellock_core.core.schemas import Command, EnvSpec, PackageSpec
+
+    monkeypatch.delenv("SHELLOCK_PLAIN", raising=False)
+    monkeypatch.setenv("COLUMNS", "200")
+    monkeypatch.setattr("builtins.input", lambda *a: "n")
+    spec = EnvSpec(env_id="e", module="python",
+                   packages=[PackageSpec(name="uvicorn", extras=["standard"])])
+    commands = [Command(command="pip install 'uvicorn[standard]'")]
+    warnings = [{"level": "info", "message": "Also installs uvicorn[standard]"}]
+    for show in (ui.show_plan_preview, ui.show_approval):
+        show(spec, commands, warnings)
+        out = capsys.readouterr().out
+        assert out.count("uvicorn[standard]") == 3, out

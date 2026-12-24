@@ -141,6 +141,7 @@ def show_approval(
         return _plain_approval(spec, commands, warnings, replacing, default_no)
 
     from rich.console import Console
+    from rich.markup import escape
     from rich.panel import Panel
     from rich.table import Table
 
@@ -166,7 +167,7 @@ def show_approval(
         table.add_row("Runtime", f"Python {spec.runtime_version}")
     if spec.packages:
         pkg_strs = [p.to_install_string() for p in spec.packages]
-        table.add_row("Packages", ", ".join(pkg_strs))
+        table.add_row("Packages", escape(", ".join(pkg_strs)))
     if spec.env_path:
         table.add_row("Path", f"[dim]{spec.env_path}[/]")
     if spec.env_vars:
@@ -181,11 +182,11 @@ def show_approval(
             level = w.get("level", "info")
             msg = w.get("message", "")
             if level == "caution":
-                console.print(f"  [yellow]⚠[/]  {msg}")
+                console.print(f"  [yellow]⚠[/]  {escape(msg)}")
             elif level == "error":
-                console.print(f"  [red]✗[/]  {msg}")
+                console.print(f"  [red]✗[/]  {escape(msg)}")
             else:
-                console.print(f"  [dim]ℹ[/]  {msg}")
+                console.print(f"  [dim]ℹ[/]  {escape(msg)}")
 
     # Commands
     if commands:
@@ -193,15 +194,15 @@ def show_approval(
         console.print(f"  [bold]Commands to run:[/]")
         for cmd in commands:
             if cmd.impact == Impact.SAFE:
-                console.print(f"    [green]✓[/] {cmd.command}")
+                console.print(f"    [green]✓[/] {escape(cmd.command)}")
             elif cmd.impact == Impact.CAUTION:
-                console.print(f"    [yellow]⚠[/] {cmd.command}")
+                console.print(f"    [yellow]⚠[/] {escape(cmd.command)}")
             elif cmd.impact == Impact.BLOCKED:
-                console.print(f"    [red]✗[/] {cmd.command}  [dim](blocked)[/]")
+                console.print(f"    [red]✗[/] {escape(cmd.command)}  [dim](blocked)[/]")
 
     if spec.reasoning:
         console.print()
-        console.print(f"  [dim]{spec.reasoning}[/]")
+        console.print(f"  [dim]{escape(spec.reasoning)}[/]")
 
     while True:
         console.print()
@@ -387,6 +388,7 @@ def show_plan_preview(
         return
 
     from rich.console import Console
+    from rich.markup import escape
     from rich.panel import Panel
     from rich.table import Table
 
@@ -409,7 +411,7 @@ def show_plan_preview(
     if spec.runtime_version:
         table.add_row("Runtime", f"Python {spec.runtime_version}")
     if spec.packages:
-        table.add_row("Packages", ", ".join(p.to_install_string() for p in spec.packages))
+        table.add_row("Packages", escape(", ".join(p.to_install_string() for p in spec.packages)))
     if spec.env_path:
         table.add_row("Path", f"[dim]{spec.env_path}[/]")
     console.print(table)
@@ -419,21 +421,21 @@ def show_plan_preview(
             level = w.get("level", "info")
             msg = w.get("message", "")
             if level == "caution":
-                console.print(f"  [yellow]⚠[/]  {msg}")
+                console.print(f"  [yellow]⚠[/]  {escape(msg)}")
             elif level == "error":
-                console.print(f"  [red]✗[/]  {msg}")
+                console.print(f"  [red]✗[/]  {escape(msg)}")
             else:
-                console.print(f"  [dim]ℹ[/]  {msg}")
+                console.print(f"  [dim]ℹ[/]  {escape(msg)}")
 
     if commands:
         console.print()
         for cmd in commands:
             if cmd.impact == Impact.SAFE:
-                console.print(f"    [green]✓[/] {cmd.command}")
+                console.print(f"    [green]✓[/] {escape(cmd.command)}")
             elif cmd.impact == Impact.CAUTION:
-                console.print(f"    [yellow]⚠[/] {cmd.command}")
+                console.print(f"    [yellow]⚠[/] {escape(cmd.command)}")
             elif cmd.impact == Impact.BLOCKED:
-                console.print(f"    [red]✗[/] {cmd.command}  [dim](blocked)[/]")
+                console.print(f"    [red]✗[/] {escape(cmd.command)}  [dim](blocked)[/]")
 
     if spec.reasoning:
         console.print(f"\n  {spec.reasoning}", style="dim", markup=False)
