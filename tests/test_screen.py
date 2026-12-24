@@ -189,3 +189,8 @@ def test_everyday_spellings_are_kept_and_can_run(module, command, kept, tmp_path
     [checked] = dispatcher.validate_commands(
         [Command(command=kept)], ecosystem.allowed_commands, ecosystem.blocked_patterns)
     assert checked.impact != Impact.BLOCKED
+
+
+def test_an_ai_npm_name_in_another_case_is_unverified(tmp_path):
+    fix = packages.screen_fix({"commands": ["npm install React"]}, "node", str(tmp_path))
+    assert fix["unverified"] is True

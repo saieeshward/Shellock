@@ -338,3 +338,11 @@ def test_the_ai_name_generator_cannot_return_a_dot_name(reply, monkeypatch):
     monkeypatch.setattr(LLMClient, "_call_llm", lambda self, prompt: reply)
     llm = LLMClient(ShelllockConfig(), LLMTier.LOCAL)
     assert llm.generate_env_name("x", []) is None
+
+
+def test_an_npm_name_in_another_case_is_unverified(monkeypatch, tmp_path):
+    _, ran = environment(monkeypatch, tmp_path, module="node")
+    out = fix("Error: Cannot find module 'React'", "\n")
+    assert "npm install React" in out.output
+    assert "not on Shellock's list" in out.output, out.output
+    assert ran == []

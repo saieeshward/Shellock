@@ -350,7 +350,7 @@ _MANAGERS = {"python": {"pip"}, "node": {"npm", "yarn", "pnpm"}}
 def is_known(package: str, module: str) -> bool:
     """Is this on a reviewed list? A version or extras may follow the name."""
     if module == "node":
-        return re.sub(r"(?<!^)@.*", "", package).lower() in KNOWN_NPM
+        return re.sub(r"(?<!^)@.*", "", package) in KNOWN_NPM  # npm names have case
     name = re.split(r"[\[<>=!~]", package)[0]
     return name.lower() in WELL_KNOWN or name in IMPORT_TO_PACKAGE.values()
 
