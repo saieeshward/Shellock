@@ -4,7 +4,10 @@ These run on any system and check the text only; nothing here runs cmd.exe.
 """
 
 import os
+import subprocess
 from pathlib import PosixPath, PureWindowsPath
+
+import pytest
 
 from shellock_core import cli
 from shellock_core.core import dispatcher
@@ -86,3 +89,47 @@ def test_a_quoted_path_with_a_space_passes_the_allowlist():
         [Command(command="'/srv/my envs/find' . -delete")],
         python.allowed_commands, python.blocked_patterns)
     assert checked.impact == Impact.BLOCKED
+
+
+def windows_python(monkeypatch, runtime, installed, exit_code=0):
+    """validate_spec on "Windows", where ``python --version`` answers *installed*."""
+    asked = []
+
+    def run(args, **kwargs):
+        asked.append(args)
+        return subprocess.CompletedProcess(args, exit_code, f"Python {installed}\n", "")
+
+    with monkeypatch.context() as context:
+        context.setattr(PythonModule, "introspect", lambda self, path=None: {})
+        context.setattr("shutil.which", lambda n: "python.exe" if installed and n == "python" else None)
+        context.setattr(subprocess, "run", run)
+        on_windows(context)
+        warnings = PythonModule().validate_spec({"runtime_version": runtime, "packages": []})
+    return warnings, asked
+
+
+@pytest.mark.parametrize("runtime", ["3.12", None])
+def test_windows_without_python_is_an_error(runtime, monkeypatch):
+    warnings, _ = windows_python(monkeypatch, runtime, installed=None)
+    [error] = warnings
+    assert error["level"] == "error"
+    assert "Python" in error["message"] and "python.org" in error["message"]
+
+
+def test_the_windows_store_placeholder_counts_as_no_python(monkeypatch):
+    warnings, _ = windows_python(monkeypatch, "3.12", installed="3.12.1", exit_code=9009)
+    assert [w["level"] for w in warnings] == ["error"]
+
+
+@pytest.mark.parametrize("runtime", ["3.9", "3.12.4", "3.1"])
+def test_windows_with_another_version_is_a_caution(runtime, monkeypatch):
+    warnings, asked = windows_python(monkeypatch, runtime, installed="3.12.1")
+    [caution] = warnings
+    assert caution["level"] == "caution"
+    assert runtime in caution["message"] and "3.12.1" in caution["message"]
+    assert asked == [["python", "--version"]]
+
+
+@pytest.mark.parametrize("runtime", ["3", "3.12", "3.12.1", None])
+def test_windows_with_the_version_asked_for_says_nothing(runtime, monkeypatch):
+    assert windows_python(monkeypatch, runtime, installed="3.12.1")[0] == []

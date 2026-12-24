@@ -237,6 +237,8 @@ class PythonModule(ShellockModule):
 
         # Check if the requested Python version can be had
         runtime = _clean_runtime(spec.get("runtime_version"))
+        if os.name == "nt":
+            warnings.extend(_windows_python_warnings(runtime))
         found = _installed_python(runtime) if runtime and os.name != "nt" else None
         if found and found != f"python{runtime}":
             warnings.append({
@@ -604,6 +606,32 @@ def _installed_python(runtime: str) -> str | None:
         if shutil.which(name):
             return name
     return None
+
+
+def _windows_python_warnings(runtime: str | None) -> list[dict[str, Any]]:
+    """On Windows the only command is ``python``: is it there, and which is it?"""
+    version = None
+    if shutil.which("python"):
+        try:
+            proc = subprocess.run(["python", "--version"], capture_output=True,
+                                  text=True, timeout=5)
+            match = re.search(r"Python (\d+(\.\d+)*)", proc.stdout + proc.stderr)
+            # The Microsoft Store placeholder is on PATH but fails
+            version = match.group(1) if match and proc.returncode == 0 else None
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    if version is None:
+        return [{"level": "error", "message": (
+            "Python is not installed, so nothing will be run. Get it from "
+            "https://www.python.org/downloads/ (tick 'Add python.exe to PATH'), "
+            "then run init again."
+        )}]
+    if runtime and version != runtime and not version.startswith(f"{runtime}."):
+        return [{"level": "caution", "message": (
+            f"Python {runtime} was asked for, but 'python' is {version}: the "
+            "environment will use that."
+        )}]
+    return []
 
 
 def missing_python_help(runtime: str) -> str:
