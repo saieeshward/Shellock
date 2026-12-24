@@ -176,15 +176,32 @@ def test_init_below_a_project_asks_too(express, tmp_path, monkeypatch):
     assert not marker.exists(), out.output
 
 
-@needs_npm
-def test_npm_init_does_not_create_a_workspace_outside(express, tmp_path, monkeypatch):
+def in_a_folder_below(setting, monkeypatch):
+    """"init" in parent/sub, where the parent's .npmrc is the one npm reads."""
     package("parent", "root")
-    Path("parent/.npmrc").write_text("workspace=../../made\n")
+    Path("parent/.npmrc").write_text(setting + "\n")
     Path("parent/sub").mkdir()
     monkeypatch.chdir("parent/sub")
-    init("--yes", answer="y\n")
+    out = init("--yes", answer="y\n")
+    return out, " ".join(out.output.split())
+
+
+@needs_npm
+def test_npm_init_does_not_create_a_workspace_outside(express, tmp_path, monkeypatch):
+    out, said = in_a_folder_below("workspace=../../made", monkeypatch)
+    # npm ran and refused: it will not take a workspace with workspaces off
+    assert "Can not use --no-workspaces and --workspace" in said, out.output
+    assert "Setup failed" in said and out.exit_code == 0, out.output  # init's own way
     assert not (tmp_path / "project" / "made").exists()
     assert not (tmp_path / "made").exists()
+
+
+@needs_npm
+def test_npm_init_stays_in_this_folder_under_workspaces(express, tmp_path, monkeypatch):
+    out, said = in_a_folder_below("workspaces=true", monkeypatch)
+    assert out.exit_code == 0 and "created successfully" in said, out.output
+    assert Path("package.json").is_file() and installed()
+    assert "workspaces" not in json.loads((tmp_path / "project/parent/package.json").read_text())
 
 
 def project_program(how, tmp_path):
