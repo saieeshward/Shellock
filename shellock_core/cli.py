@@ -89,14 +89,23 @@ def _activate_env(env_name: str, env_path: str) -> None:
         pass
 
 
+def _env_pip(env_path: str) -> Path:
+    """Where a Python environment keeps its own pip."""
+    windows = os.name == "nt"
+    return Path(env_path) / ("Scripts" if windows else "bin") / ("pip.exe" if windows else "pip")
+
+
 def _check_conflicts(spec: "EnvSpec", module: "ShellockModule") -> str | None:
     """Run a quick conflict pre-detection before install."""
     import subprocess
-    if module.name == "python" and spec.packages:
+    # A dry run can still build packages, so it too uses only the environment's
+    # pip: before that exists there is no check
+    if (module.name == "python" and spec.packages and spec.env_path
+            and _env_pip(spec.env_path).exists()):
         pkg_names = [p.to_install_string() for p in spec.packages]
         try:
             result = subprocess.run(
-                ["pip", "install", "--dry-run", "--report", "-", *pkg_names],
+                [str(_env_pip(spec.env_path)), "install", "--dry-run", "--report", "-", *pkg_names],
                 capture_output=True, text=True, timeout=30,
             )
             if result.returncode != 0 and "conflict" in result.stderr.lower():
@@ -560,8 +569,7 @@ def _env_commands(commands: list[str], spec: "EnvSpec | None", module_name: str)
         return None
     if spec.module != "python" or not spec.env_path:
         return None
-    windows = os.name == "nt"
-    pip = Path(spec.env_path) / ("Scripts" if windows else "bin") / ("pip.exe" if windows else "pip")
+    pip = _env_pip(spec.env_path)
     if not pip.exists():
         return None
     return [f"{shlex.quote(str(pip))} {c[4:]}" if c.startswith("pip ") else c for c in commands]

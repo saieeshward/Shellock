@@ -57,3 +57,19 @@ def test_no_template_names_a_standard_library_module():
 
     used = {p["name"] for t in TEMPLATES.values() for p in t["packages"]}
     assert not used & set(sys.stdlib_module_names)
+
+
+def test_conflict_check_runs_only_the_environments_pip(monkeypatch, tmp_path):
+    from shellock_core.cli import _check_conflicts
+    from shellock_core.core.schemas import EnvSpec, PackageSpec
+
+    ran = []
+    monkeypatch.setattr("subprocess.run", lambda args, **kwargs: ran.append(args))
+    spec = EnvSpec(env_id="e", module="python", env_path=str(tmp_path),
+                   packages=[PackageSpec(name="flask")])
+    _check_conflicts(spec, PythonModule())
+    assert ran == []  # no environment yet, so no pip is run at all
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "pip").write_text("")
+    _check_conflicts(spec, PythonModule())
+    assert ran[0][0] == str(tmp_path / "bin" / "pip")
