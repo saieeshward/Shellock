@@ -125,6 +125,8 @@ def test_pip3_is_not_run_without_a_python_environment(source, monkeypatch, tmp_p
     "python3.11 -m pip install flask",
 ])
 def test_no_other_form_of_pip_is_runnable(command, tmp_path):
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "pip").write_text("")  # so only the form can refuse it
     spec = EnvSpec(env_id="e", module="python", env_path=str(tmp_path))
     assert _env_commands([command], spec, "python") is None
 
