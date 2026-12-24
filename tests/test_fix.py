@@ -7,7 +7,7 @@ from typer.testing import CliRunner
 
 from shellock_core.cli import _env_commands, _module_for_error, app
 from shellock_core.core import dispatcher, registry
-from shellock_core.core.schemas import EnvSpec, LLMTier
+from shellock_core.core.schemas import EnvSpec, LLMTier, PackageSpec
 
 
 @pytest.fixture(autouse=True)
@@ -383,3 +383,31 @@ def test_what_was_left_out_is_still_said_after_edit(monkeypatch):
     after = out.output.split("Edit environment")[1]
     assert "Left out 'sys'" in after, out.output
     assert "default no" in after and "Cancelled." in after
+
+
+DIRTY = "3.11\nRUN some-command\n#"
+
+
+@pytest.mark.parametrize("args,written", [
+    (["dockerfile"], "Dockerfile"),
+    (["ci", "--provider", "github"], ".github/workflows/ci.yml"),
+    (["ci", "--provider", "gitlab"], ".gitlab-ci.yml"),
+])
+def test_generated_files_take_a_plain_version_and_quoted_packages(args, written):
+    registry.save_spec(".", EnvSpec(
+        env_id="e", module="python", runtime_version=DIRTY,
+        packages=[PackageSpec(name="flask", version=">=2.0"),
+                  PackageSpec(name="uvicorn", extras=["standard"])]))
+    out = CliRunner().invoke(app, ["generate", *args])
+    assert out.exit_code == 0, out.output
+    text = Path(written).read_text()
+    assert "some-command" not in text
+    assert "3.11" in text
+    assert "pip install" in text and "'flask>=2.0' 'uvicorn[standard]'" in text
+
+
+def test_an_ai_runtime_that_is_not_a_version_is_not_kept(monkeypatch):
+    ai_writes(monkeypatch, packages=[{"name": "flask"}], runtime_version=DIRTY)
+    out = CliRunner().invoke(app, ["init", "web thing", "--name", "e", "--dry-run"])
+    assert out.exit_code == 0, out.output
+    assert "some-command" not in out.output, out.output

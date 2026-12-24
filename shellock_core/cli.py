@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 from pathlib import Path
 from typing import Optional
 
@@ -148,6 +149,7 @@ def init(
     from shellock_core.core import adaptive, context, dispatcher, registry, ui
     from shellock_core.core.llm import LLMClient
     from shellock_core.core.module_loader import detect_modules, get_module
+    from shellock_core.modules.python.module import _clean_runtime as plain_version
     from shellock_core.modules.python.packages import is_known, screen_packages, unverified_note
     from shellock_core.core.schemas import (
         ActionType,
@@ -280,6 +282,8 @@ def init(
                                             ("env_vars", "environment variables"),
                                             ("env_path", "environment path"))
                    if spec_dict.pop(key, None)]
+        # Kept in the spec, and later written into Dockerfiles and CI files
+        spec_dict["runtime_version"] = plain_version(spec_dict.get("runtime_version"))
         spec_dict["packages"], screened_notes = screen_packages(
             spec_dict.get("packages", []), cwd, active_module.name)
         left_out = bool(screened_notes)
@@ -1292,13 +1296,12 @@ def dockerfile(
 
     lines = []
     if spec.module == "python":
-        py_ver = spec.runtime_version or "3.11"
+        py_ver = _file_python(spec)
         lines.append(f"FROM python:{py_ver}-slim")
         lines.append("WORKDIR /app")
         lines.append("COPY . .")
         if spec.packages:
-            pkgs = " ".join(p.to_install_string() for p in spec.packages)
-            lines.append(f"RUN pip install --no-cache-dir {pkgs}")
+            lines.append(f"RUN pip install --no-cache-dir {_file_packages(spec)}")
         for key, val in spec.env_vars.items():
             lines.append(f"ENV {key}={val}")
         lines.append('CMD ["python", "app.py"]')
@@ -1351,11 +1354,23 @@ def ci(
     ui.show_success(f"Generated {out_path}")
 
 
+def _file_python(spec: "EnvSpec") -> str:
+    """The Python version as it may be written into a generated file."""
+    from shellock_core.modules.python.module import _clean_runtime
+
+    return _clean_runtime(spec.runtime_version) or "3.11"
+
+
+def _file_packages(spec: "EnvSpec") -> str:
+    """The packages for a command line in a generated file, which sh will run."""
+    return " ".join(shlex.quote(p.to_install_string()) for p in spec.packages)
+
+
 def _generate_github_ci(spec: "EnvSpec") -> str:
     """Generate a GitHub Actions CI workflow."""
     if spec.module == "python":
-        py_ver = spec.runtime_version or "3.11"
-        pkgs = " ".join(p.to_install_string() for p in spec.packages) if spec.packages else ""
+        py_ver = _file_python(spec)
+        pkgs = _file_packages(spec)
         return f"""name: CI
 on: [push, pull_request]
 jobs:
@@ -1389,8 +1404,8 @@ jobs:
 def _generate_gitlab_ci(spec: "EnvSpec") -> str:
     """Generate a GitLab CI config."""
     if spec.module == "python":
-        py_ver = spec.runtime_version or "3.11"
-        pkgs = " ".join(p.to_install_string() for p in spec.packages) if spec.packages else ""
+        py_ver = _file_python(spec)
+        pkgs = _file_packages(spec)
         return f"""image: python:{py_ver}
 
 test:
