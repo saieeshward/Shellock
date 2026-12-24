@@ -122,9 +122,18 @@ A downloaded project can bring hostile files: a `.shellock` folder, a `.venv`,
   inside it could run. Delete it first, if you did not make it.
 - `fix` defaults to no before any `npm`, `yarn` or `pnpm` command. These run
   the project's scripts and obey its `.npmrc`.
-- `--yes` never approves running `npm`. Once you say yes, npm can still fetch
-  what the project's files name and send your environment variables to it, so
-  read `.npmrc` and `package.json` in a project you do not know.
+- `--yes` never approves running `npm` on a project's files. `rollback --yes`
+  asks before any npm command. `init --yes` asks where this folder or one above
+  it (below your home folder) has `.npmrc`, `package.json`, a lock file or
+  `node_modules`, and stops if nobody answers. Without `--yes`, the plan in such
+  a folder defaults to no.
+- Where a project has an `.npmrc`, it cannot name the program npm runs (`git`,
+  `script-shell`), load code into scripts (`node-options`) or have packages
+  installed globally. Your own settings of these in `~/.npmrc` are not used
+  there either; the same ones set as `npm_config_...` variables are.
+  `npm init` never loads an `init-module` or creates a workspace.
+- `generate` refuses a saved package or variable that could add a line to the
+  file, and writes only inside the project, never through a link.
 - Shellock does not write through a link: not its own files in `.shellock`, and
   npm is not run where `package.json`, a lock file or a folder inside
   `node_modules` is a link that npm would follow.
@@ -134,8 +143,13 @@ A downloaded project can bring hostile files: a `.shellock` folder, a `.venv`,
 
 These are not covered:
 
-- Installing packages runs their code. That includes `init` in a Node project,
-  which runs `npm install` there, with that project's scripts and `.npmrc`.
+- Installing packages runs their code. After you say yes to npm in a project,
+  this still happens: the install scripts of the new packages and of everything
+  `package.json` already lists (local and git ones too), and the project's own
+  `dependencies`, `predependencies` and `postdependencies` scripts, run; npm fetches from the servers its `.npmrc` names and
+  can send them your environment variables; and it can set where npm keeps its
+  cache and logs, also outside the project. Read `.npmrc` and `package.json` in a
+  project you do not know.
 - Your own `PYTHONPATH` can let a project's code run as soon as you type
   `shellock` in it. An empty or relative entry (as
   `export PYTHONPATH=$PYTHONPATH:/x` leaves when it was unset) means "the current
@@ -208,6 +222,7 @@ shellock/                   # project root (git repo)
 │   ├── test_saved_files.py # hostile saved files
 │   ├── test_real_runs.py   # the real runner against planted programs
 │   ├── test_second_review.py # real venv, npm, uv and links
+│   ├── test_left_open.py   # init and npm, generate, the lock file
 │   └── test_markup.py      # brackets are shown as written
 └── shellock_core/          # package source
     ├── cli.py              # CLI entry point (Typer)
