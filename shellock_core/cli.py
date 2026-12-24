@@ -567,6 +567,10 @@ _PIP_PROGRAM = re.compile(
 )
 
 
+# A requirement for pip itself among the arguments
+_CHANGES_PIP = re.compile(r"""\s"?pip(?=["<>=!~\[\s]|$)""", re.IGNORECASE)
+
+
 def _env_commands(commands: list[str], spec: "EnvSpec | None", module_name: str) -> list[str] | None:
     """The commands as Shellock may run them here, or None if it may not.
 
@@ -588,7 +592,15 @@ def _env_commands(commands: list[str], spec: "EnvSpec | None", module_name: str)
         return None
     from shellock_core.core.dispatcher import quote
 
-    return [f"{quote(str(pip))} {c[4:]}" if c.startswith("pip ") else c for c in commands]
+    def in_environment(command: str) -> str:
+        if not command.startswith("pip "):
+            return command
+        # On Windows pip.exe refuses to replace itself
+        if os.name == "nt" and _CHANGES_PIP.search(command):
+            return f"{quote(str(pip.with_name('python.exe')))} -m pip {command[4:]}"
+        return f"{quote(str(pip))} {command[4:]}"
+
+    return [in_environment(c) for c in commands]
 
 
 @app.command()

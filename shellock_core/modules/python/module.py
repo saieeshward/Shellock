@@ -60,6 +60,7 @@ class PythonModule(ShellockModule):
         "python3.",           # matches python3.11, python3.12, etc.
         "pip.exe install",
         "pip.exe uninstall",
+        "python.exe -m pip install",  # Windows: pip cannot replace itself
         "pyenv install",
         "pyenv local",
         "pyenv global",

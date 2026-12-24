@@ -133,3 +133,27 @@ def test_windows_with_another_version_is_a_caution(runtime, monkeypatch):
 @pytest.mark.parametrize("runtime", ["3", "3.12", "3.12.1", None])
 def test_windows_with_the_version_asked_for_says_nothing(runtime, monkeypatch):
     assert windows_python(monkeypatch, runtime, installed="3.12.1")[0] == []
+
+
+@pytest.mark.parametrize("command,through_python", [
+    ("pip install --upgrade pip", True),
+    ('pip install "pip>=24"', True),
+    ("pip install -U wheel pip", True),
+    ("pip install flask", False),
+    ("pip install pip-tools", False),
+])
+def test_pip_changes_itself_through_python_on_windows(command, through_python, monkeypatch, tmp_path):
+    (tmp_path / "Scripts").mkdir()
+    (tmp_path / "Scripts" / "pip.exe").write_text("")
+    spec = EnvSpec(env_id="e", module="python", env_path=str(tmp_path))
+    with monkeypatch.context() as context:
+        context.setattr(cli, "Path", PosixPath)
+        on_windows(context)
+        [run] = cli._env_commands([command], spec, "python")
+    scripts = f"{tmp_path}/Scripts"
+    program = f"{scripts}/python.exe -m pip" if through_python else f"{scripts}/pip.exe"
+    assert run == f"{program} {command[4:]}"
+    python = PythonModule()
+    [checked] = dispatcher.validate_commands(
+        [Command(command=run)], python.allowed_commands, python.blocked_patterns)
+    assert checked.impact != Impact.BLOCKED
