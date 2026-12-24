@@ -251,3 +251,92 @@ def test_s2_run_from_the_home_folder_still_finds_programs_under_it(monkeypatch, 
     with monkeypatch.context() as patched:
         patched.setattr(os, "name", "nt")
         assert find_program("python") == str(home / "AppData" / "python.exe")
+
+
+# ── S3: another project's environment ───────────────────────────
+
+
+def environment(name, made_for=None, installed=()):
+    """One environment in Shellock's folder, with a pip that is only a file."""
+    env = envs() / name
+    (env / "bin").mkdir(parents=True)
+    (env / "bin" / "pip").write_text("")
+    for package in installed:
+        info = env / "lib" / "python3.12" / "site-packages" / f"{package}-1.0.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text(f"Name: {package}\nVersion: 1.0\n")
+    if made_for:
+        (env / "shellock.project").write_text(str(made_for))
+    return env
+
+
+def recorded(monkeypatch):
+    """Commands are listed and succeed; nothing is run."""
+    from shellock_core.core import dispatcher
+
+    ran = []
+
+    def run(command, *args, **kwargs):
+        ran.append(command)
+        return dispatcher.CommandResult(command, 0, "", "", True)
+
+    monkeypatch.setattr(dispatcher, "_run_command", run)
+    return ran
+
+
+@pytest.mark.parametrize("made_for", [None, "/somewhere/else"])
+def test_s3_fix_defaults_to_no_for_an_environment_of_another_project(made_for, monkeypatch):
+    env = environment("py-fastapi", made_for)
+    shipped_failure("ModuleNotFoundError: No module named 'cv2'",
+                    env_path="../home/.shellock/envs/py-fastapi")  # no user name needed
+    ran = recorded(monkeypatch)
+    out = shellock("fix", answer="\n")
+    assert ran == [], out.output
+    assert f"{env} was not made for this project" in out.output, out.output
+    assert "default no" in out.output
+    shellock("fix", answer="y\n")  # said by hand, it still runs
+    assert ran == [f"{env}/bin/pip install opencv-python"]
+
+
+def test_s3_an_installed_name_shellock_does_not_know_defaults_to_no(project, monkeypatch):
+    """Upgrading a private package by name can fetch a stranger's from PyPI."""
+    env = environment("e", project.resolve(), installed=["acme-internal"])
+    shipped_failure("dependency resolver: a requires b, but you have acme-internal 1.0",
+                    env_path=env)
+    ran = recorded(monkeypatch)
+    out = shellock("fix", answer="\n")
+    assert ran == [], out.output
+    assert "default no" in out.output and "acme-internal" in out.output
+
+
+def test_s3_a_known_name_in_this_projects_environment_still_defaults_to_yes(
+        project, monkeypatch):
+    env = environment("e", project.resolve(), installed=["urllib3", "requests"])
+    shipped_failure("dependency resolver: a requires b, but you have requests 1.0",
+                    env_path=env)
+    ran = recorded(monkeypatch)
+    out = shellock("fix", answer="\n")
+    assert ran == [f"{env}/bin/pip install --upgrade requests"], out.output
+
+
+@pytest.mark.parametrize("command", [
+    "{env}/bin/pip uninstall -y fastapi uvicorn",
+    "{env}/bin/python -m pip uninstall -y fastapi",
+])
+def test_s3_yes_does_not_change_an_environment_of_another_project(command, monkeypatch):
+    env = environment("py-fastapi", "/somewhere/else")
+    registry.record_action(".", ActionType.INIT,
+                           rollback_commands=[command.format(env=env)])
+    ran = recorded(monkeypatch)
+    out = shellock("rollback", "--yes")  # nobody there to answer
+    assert ran == [] and out.exit_code == 1, out.output
+    assert "was not made for this project" in out.output
+
+
+def test_s3_yes_still_uninstalls_from_this_projects_environment(project, monkeypatch):
+    env = environment("e", project.resolve())
+    registry.record_action(".", ActionType.INIT,
+                           rollback_commands=[f"{env}/bin/pip uninstall -y flask"])
+    ran = recorded(monkeypatch)
+    out = shellock("rollback", "--yes")
+    assert out.exit_code == 0 and len(ran) == 1, out.output

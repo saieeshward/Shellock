@@ -528,12 +528,14 @@ class PythonModule(ShellockModule):
                 # The error text is not trusted: only a package name may follow
                 if not packages.is_pip_name(conflict_pkg):
                     continue
-                if not (conflict_pkg.lower() in installed
-                        or packages.is_known(conflict_pkg, "python")):
-                    conflict_pkg, _ = packages.check_name(
-                        conflict_pkg, context.get("project_path") or ".")
-                    if conflict_pkg is None:
-                        continue  # PyPI cannot vouch for it
+                if not packages.is_known(conflict_pkg, "python"):
+                    if conflict_pkg.lower() not in installed:
+                        conflict_pkg, _ = packages.check_name(
+                            conflict_pkg, context.get("project_path") or ".")
+                        if conflict_pkg is None:
+                            continue  # PyPI cannot vouch for it
+                    # Installed or not, "--upgrade" fetches the name from an index,
+                    # where a private package's name may belong to a stranger
                     unverified.append(conflict_pkg)
                 fix_commands.append(f"pip install --upgrade {conflict_pkg}")
                 reasoning_parts.append(
@@ -548,7 +550,12 @@ class PythonModule(ShellockModule):
             }
             if unverified:
                 result["unverified"] = True
-                result["reasoning"] += ". " + packages.unverified_note(unverified, "python")
+                names = ", ".join(f"'{name}'" for name in unverified)
+                result["reasoning"] += (
+                    f". Unverified: {names} not on Shellock's list of known packages, "
+                    "and an upgrade takes whatever has that name on the index pip "
+                    "uses. Check before saying yes."
+                )
             return result
         return None
 

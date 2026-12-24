@@ -644,7 +644,7 @@ def fix(
 ) -> None:
     """Diagnose and fix environment errors using the adaptive loop."""
     from shellock_core.core import adaptive, context, dispatcher, registry, ui
-    from shellock_core.core.environments import is_trusted, real_env
+    from shellock_core.core.environments import is_trusted, made_for, real_env
     from shellock_core.core.llm import LLMClient
     from shellock_core.core.module_loader import get_module
     from shellock_core.core.programs import find_program
@@ -815,14 +815,20 @@ def fix(
     # The saved files of a downloaded project can point env_path at its own pip
     trusted = bool(spec and spec.env_path) and is_trusted(spec.env_path)
     env_pip_used = runnable is not None and runnable != proposed
+    # Shellock's folder holds every project's environment, under guessable names
+    own = trusted and made_for(spec.env_path, cwd)
     if runnable is not None:
         view = {**diagnosis.fix, "commands": runnable}
-        if env_pip_used and not trusted:
+        if env_pip_used and not own:
             view["unverified"] = True  # the default answer becomes no
-            view["reasoning"] = (
-                f"{view.get('reasoning') or ''} The environment at {spec.env_path} "
+            why = (
+                "was not made for this project. Say yes only if you mean to change it."
+                if trusted else
                 "is not in Shellock's own folder (~/.shellock/envs), and a downloaded "
                 "project can bring its own. Say yes only if you know it is yours."
+            )
+            view["reasoning"] = (
+                f"{view.get('reasoning') or ''} The environment at {spec.env_path} {why}"
             ).strip()
         shown = diagnosis.model_copy(update={"fix": view})
     should_apply = ui.show_diagnosis(shown, can_run=runnable is not None)
@@ -1025,7 +1031,7 @@ def rollback(
 ) -> None:
     """Undo a previous action by executing its stored rollback commands."""
     from shellock_core.core import dispatcher, registry, ui
-    from shellock_core.core.rollback import removes_another_projects_env, screen
+    from shellock_core.core.rollback import changes_another_projects_env, screen
     from shellock_core.core.schemas import ActionType, EnvSpec
 
     _check_onboarding()
@@ -1066,9 +1072,9 @@ def rollback(
     commands, refused, notes = screen(target.rollback_commands)
 
     # history.json can name any of the user's environments
-    others = removes_another_projects_env(commands, cwd)
-    notes += [f"{env} was not made for this project, so --yes does not remove it."
-              for env in others if yes]
+    others = changes_another_projects_env(commands, cwd)
+    notes += [f"{env} was not made for this project, so --yes does not {verb} it."
+              for env, verb in others if yes]
 
     # Confirmation gate (--yes skips the question, not the list)
     ask = not yes or bool(others)

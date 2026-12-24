@@ -146,6 +146,7 @@ def test_no_snapshot_runs_a_pip_that_was_not_shown(monkeypatch):
 
 def test_enter_means_yes_in_shellocks_own_environment(home, monkeypatch):
     env = fake_env(envs(home) / "e")
+    (env / "shellock.project").write_text(os.path.realpath(os.getcwd()))  # made here
     saved_spec(env)
     ran = runs(monkeypatch)
     out = shellock("fix", IMPORT_ERROR, answer="\n")

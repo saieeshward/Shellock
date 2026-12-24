@@ -169,10 +169,21 @@ def _screen(command: str) -> tuple[str | None, str, str]:
     return join([*program, "uninstall", "-y", *kept]), "", note
 
 
-def removes_another_projects_env(commands: list[str], project: str) -> list[str]:
-    """Environments these screened commands remove that were not made for *project*."""
-    removed = (_words(c) for c in commands if c.startswith(("rm ", "rmdir ")))
-    return [words[-1] for words in removed if not made_for(words[-1], project)]
+def changes_another_projects_env(
+    commands: list[str], project: str
+) -> list[tuple[str, str]]:
+    """Environments these screened commands change that were not made for *project*.
+
+    With each goes what happens to it: "remove" or "change".
+    """
+    found: dict[str, str] = {}
+    for command in commands:
+        words = _words(command)
+        if command.startswith(("rm ", "rmdir ")):
+            found[words[-1]] = "remove"
+        elif call := _pip_call(words):
+            found.setdefault(str(Path(call[0][0]).parent.parent), "change")
+    return [(env, verb) for env, verb in found.items() if not made_for(env, project)]
 
 
 def screen(commands: list[str]) -> tuple[list[str], list[tuple[str, str]], list[str]]:
