@@ -154,7 +154,7 @@ def init(
     from shellock_core.core.environments import linked_note, linked_npm_path, note_project
     from shellock_core.core.llm import LLMClient
     from shellock_core.core.module_loader import detect_modules, get_module
-    from shellock_core.core.programs import find_program
+    from shellock_core.core.programs import find_program, npm_files
     from shellock_core.modules.python.module import _clean_runtime as plain_version
     from shellock_core.modules.python.packages import (
         bare_name,
@@ -415,6 +415,18 @@ def init(
         ui.show_info("Nothing to run.")
         raise typer.Exit(0)
 
+    # npm runs what a project's own files say, so here nothing is assumed
+    npm_reads = npm_files() if _runs_node_manager([c.command for c in validated]) else []
+    npm_warning: list[dict[str, str]] = []
+    if npm_reads:
+        names = ", ".join(ui.visible(os.path.relpath(path, cwd)) for path in npm_reads)
+        npm_warning = [{"level": "caution", "message": (
+            f"npm reads {names}: installing can run scripts written in this project "
+            "and in its dependencies, fetch from servers they name, and send those "
+            "your environment variables. Check them if you did not write them."
+        )}]
+        warnings += npm_warning
+
     # Single approval screen: spec + commands together (loop for edit/explain)
     if yes or dry_run:
         ui.show_plan_preview(spec, validated, warnings, replacing=replacing_summary)
@@ -431,7 +443,7 @@ def init(
     else:
         while True:
             result = ui.show_approval(spec, validated, warnings, replacing=replacing_summary,
-                                      default_no=bool(unverified) or left_out)
+                                      default_no=bool(unverified or left_out or npm_reads))
             if result is True:
                 approved = True
                 break
@@ -446,7 +458,7 @@ def init(
                 unverified = [n for n in unverified if n.lower() in kept]
                 warnings = active_module.validate_spec(spec.model_dump())
                 warnings += [{"level": "caution", "message": note} for note in screened_notes]
-                warnings += unverified_warnings(unverified)
+                warnings += unverified_warnings(unverified) + npm_warning
                 commands = active_module.dispatch(spec.model_dump())
                 command_objects = [
                     Command.model_validate(c) if isinstance(c, dict) else Command(command=str(c))
@@ -472,6 +484,15 @@ def init(
     if _runs_node_manager([cmd.command for cmd in to_run]) and (link := linked_npm_path(cwd)):
         ui.show_error(f"Nothing was run. {linked_note(link)}")
         raise typer.Exit(1)
+    if yes and npm_reads:
+        ui.show_info("--yes does not run npm here without asking.")
+        try:
+            go = typer.confirm("Run npm?", default=False)
+        except typer.Abort:  # nobody there to answer
+            go = False
+        if not go:
+            ui.show_error("Nothing was run.")
+            raise typer.Exit(1)
 
     # Conflict pre-detection dry run (pip check / npm ls)
     if not dry_run and spec.packages:

@@ -940,7 +940,8 @@ def test_s10_enter_does_not_let_npm_run_the_projects_code(how, real_npm, tmp_pat
     assert not marker.exists(), out.output
     assert "default no" in out.output and "trust this project" in out.output
     shellock("fix", answer="y\n")  # said by hand, npm runs
-    assert marker.exists()
+    # its scripts then run; a module .npmrc names is never loaded
+    assert marker.exists() == (how == "preinstall")
 
 
 @pytest.mark.parametrize("command", [

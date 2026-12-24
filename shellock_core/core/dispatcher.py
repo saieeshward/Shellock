@@ -200,7 +200,12 @@ def execute_commands(
         # Show progress
         _show_progress(step, total, cmd.description or cmd.command)
         logger.info("Executing: %s", cmd.command)
-        cmd_result = _run_command(cmd.command, work_dir, env)
+        cmd_env = env
+        if cmd.command.split()[:2] == ["npm", "init"]:
+            # It needs neither, and a folder above may name a workspace to create
+            cmd_env = {**env, "npm_config_workspaces": "false",
+                       "npm_config_ignore_scripts": "true"}
+        cmd_result = _run_command(cmd.command, work_dir, cmd_env)
         result.results.append(cmd_result)
 
         if not cmd_result.success:

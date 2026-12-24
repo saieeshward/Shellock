@@ -39,12 +39,54 @@ def find_program(name: str) -> str | None:
     return None
 
 
+# What npm reads in a project: settings, scripts, dependencies and locked addresses
+NPM_FILES = (".npmrc", "package.json", "package-lock.json", "npm-shrinkwrap.json",
+             "node_modules")
+
+
+def npm_files(names: tuple[str, ...] = NPM_FILES) -> list[str]:
+    """Those of *names* here or in a folder above: npm looks upwards.
+
+    The home folder and what is above it are the user's own.
+    """
+    home = os.path.normcase(os.path.realpath(os.path.expanduser("~")))
+    folder, found = os.getcwd(), []
+    while os.path.normcase(folder) != home:
+        found += [p for n in names if os.path.lexists(p := os.path.join(folder, n))]
+        if (parent := os.path.dirname(folder)) == folder:
+            break
+        folder = parent
+    return found
+
+
+def _own_npm_settings(env: dict[str, str]) -> dict[str, str]:
+    """Settings that name what npm runs, or where it installs.
+
+    Put in the environment, they beat a project's .npmrc.
+    """
+    windows = os.name == "nt"
+    settings = {
+        "init_module": os.path.join(os.path.expanduser("~"), ".npm-init.js"),
+        "script_shell": (env.get("COMSPEC") or r"C:\Windows\System32\cmd.exe")
+                        if windows else "/bin/sh",
+        "node_options": env.get("NODE_OPTIONS") or " ",  # empty would be ignored
+        "git": (find_program("git") or os.devnull) if windows else "git",
+        "global": "false",
+        "location": "project",
+    }
+    return {f"npm_config_{name}": value for name, value in settings.items()}
+
+
 def child_env(env: dict[str, str] | None = None) -> dict[str, str]:
     """The environment for a program Shellock starts."""
     env = dict(os.environ if env is None else env)
     # npm's update check asks the registry a project's .npmrc names, and puts
     # the environment variables written in that address into the request
     env["npm_config_update_notifier"] = "false"
+    if npm_files((".npmrc",)):
+        # What the user already has in the environment stays
+        set_already = {k.lower().replace("-", "_") for k in env}
+        env.update({k: v for k, v in _own_npm_settings(env).items() if k not in set_already})
     # An empty entry, as "PYTHONPATH=$PYTHONPATH:/x" leaves, is the current
     # folder: a project's "pip" there would be imported instead of pip
     if "PYTHONPATH" in env:
