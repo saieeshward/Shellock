@@ -1436,27 +1436,33 @@ def info(
 
     # Listing packages runs the environment's pip
     run_pip = is_trusted(env_path)
-    ui.show_env_details(env_path, run_pip=run_pip)
+    lock_file = env_path / "shellock.lock"
+    try:
+        ui.show_env_details(env_path, run_pip=run_pip)
+    except OSError as error:
+        ui.show_error(f"{env_path} cannot be read: {error.strerror}")
+        raise typer.Exit(1) from None
     if not run_pip:
         ui.show_info("Packages are not listed: this environment is not in ~/.shellock/envs.")
 
     # Show lock file info if present
-    lock_file = env_path / "shellock.lock"
-    if lock_file.exists():
+    try:
+        if not lock_file.exists():
+            return
+        if not lock_file.is_file():
+            raise ValueError("it is not a file")
         import json as _json
-        try:
-            if not lock_file.is_file():
-                raise ValueError("it is not a file")
-            pkgs = _json.loads(lock_file.read_text()).get("packages", {})
-            locked = list(pkgs.items())
-        except (OSError, ValueError, AttributeError, RecursionError) as error:
-            ui.show_error(f"{lock_file} cannot be read: {error}")
-            raise typer.Exit(1) from None
-        ui.show_info(f"Locked packages: {len(pkgs)}")
-        for name, ver in locked[:10]:
-            ui.show_info(f"  {name}=={ver}")
-        if len(pkgs) > 10:
-            ui.show_info(f"  ... and {len(pkgs) - 10} more")
+        pkgs = _json.loads(lock_file.read_text()).get("packages", {})
+        locked = list(pkgs.items())
+    except (OSError, ValueError, AttributeError, RecursionError) as error:
+        ui.show_error(f"{lock_file} cannot be read: {error}")
+        raise typer.Exit(1) from None
+    ui.show_info(f"Locked packages: {len(pkgs)}")
+    for name, ver in locked[:10]:
+        # one line each, whatever the file puts in a name
+        ui.show_info(f"  {ui.visible(name)}=={ui.visible(ver)}")
+    if len(pkgs) > 10:
+        ui.show_info(f"  ... and {len(pkgs) - 10} more")
 
 
 # ── generate ───────────────────────────────────────────────────

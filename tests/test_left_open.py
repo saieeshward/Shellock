@@ -23,12 +23,14 @@ from shellock_core.core import registry
 from shellock_core.core.schemas import EnvSpec, PackageSpec
 
 from .test_second_review import (  # noqa: F401  (project and real_npm are fixtures)
+    ASCII_LOCALE,
     git_repo,
     needs_npm,
     package,
     posix_only,
     project,
     real_npm,
+    real_shellock,
     shellock,
 )
 
@@ -564,3 +566,40 @@ def test_r2_after_a_yes_another_spelling_reaches_a_git_dependency(setting, expre
         Path(".npmrc").write_text(f"{setting}=--require={program}\n")
     out = init("--yes", answer="y\n")
     assert marker.exists(), out.output
+
+
+# ── R3: names in a lock file ────────────────────────────────────
+
+
+@pytest.mark.parametrize("name", ["\\ud800", "a\\u001b[2Jb"], ids=["surrogate", "escape"])
+def test_r3_info_prints_an_odd_name_harmlessly(name, project):
+    env = Path.home() / ".shellock" / "envs" / "e"
+    env.mkdir()
+    (env / "shellock.lock").write_text('{"packages": {"%s": "%s"}}' % (name, name))
+    done = real_shellock(project, "info", "e", HOME=str(Path.home()))
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert b"\x1b" not in done.stdout and b"Locked packages: 1" in done.stdout
+
+
+@posix_only
+def test_r3_info_of_a_folder_that_cannot_be_searched(project):
+    env = Path.home() / ".shellock" / "envs" / "e"
+    env.mkdir()
+    (env / "shellock.lock").write_text('{"packages": {}}')
+    env.chmod(0o600)
+    try:
+        done = real_shellock(project, "info", "e", HOME=str(Path.home()))
+    finally:
+        env.chmod(0o700)
+    assert b"Traceback" not in done.stderr, done.stderr[-2000:]
+    assert done.returncode == 1 and b"cannot be read" in done.stdout
+
+
+def test_r3_a_name_in_a_lock_file_cannot_add_a_line():
+    env = Path.home() / ".shellock" / "envs" / "e"
+    env.mkdir()
+    (env / "shellock.lock").write_text(
+        json.dumps({"packages": {"a\nFORGED": "1\nFORGED"}}))
+    out = shellock("info", "e")
+    assert out.exit_code == 0, out.output
+    assert not any(line.startswith(("FORGED", "==1")) for line in out.output.split("\n"))
