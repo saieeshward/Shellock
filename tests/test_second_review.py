@@ -170,7 +170,7 @@ def _introspect_python():
 def _introspect_node():
     from shellock_core.modules.node.module import NodeModule
 
-    Path("node_modules").mkdir(exist_ok=True)
+    os.makedirs("node_modules", exist_ok=True)  # Path() cannot be made here on 3.10
     NodeModule().introspect(".")
 
 
