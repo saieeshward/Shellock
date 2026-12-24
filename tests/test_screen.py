@@ -120,3 +120,26 @@ def test_npm_registry_names_and_versions_are_kept(word, tmp_path):
     fix = packages.screen_fix({"commands": [f"npm install {word}"]}, "node", str(tmp_path))
     assert len(fix["commands"]) == 1
     assert word in fix["commands"][0]
+
+
+@pytest.mark.parametrize("item", [
+    {"name": "flask", "extras": ["a] @ https://e.example/x.whl#["]},
+    {"name": "flask", "version": "1 @ https://e.example/x.whl"},
+    {"name": "flask[a] @ https://e.example/x.whl"},
+])
+def test_spec_extras_and_versions_cannot_point_elsewhere(item, tmp_path):
+    kept, notes = packages.screen_packages([item], str(tmp_path))
+    assert kept == []
+    assert "flask" in notes[0]
+
+
+def test_spec_extras_and_versions_are_kept_when_plain(tmp_path):
+    item = {"name": "flask", "version": ">=2.0,<4", "extras": ["async", "dotenv"]}
+    kept, _ = packages.screen_packages([item], str(tmp_path))
+    assert kept == [item]
+
+
+def test_archive_file_names_are_not_packages(monkeypatch, tmp_path):
+    monkeypatch.setattr(packages, "check_on_pypi", lambda name: ("ok", ""))
+    for name in ("thing.tar.gz", "thing-1.0-py3-none-any.whl"):
+        assert screen([f"pip install {name}"], tmp_path) == [], name

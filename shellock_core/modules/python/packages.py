@@ -331,6 +331,8 @@ _NPM_NAME = re.compile(r"^(@[a-z0-9~-][a-z0-9._~-]*/)?[a-z0-9~-][a-z0-9._~-]*$",
 _NPM_VERSION = re.compile(r"[\w.^~*<>=+-]*")
 # npm and pip read these as a file to install, not as a registry name
 _ARCHIVES = (".tgz", ".tar", ".tar.gz", ".tar.bz2", ".tar.xz", ".zip", ".whl")
+_EXTRA = re.compile(r"[\w.-]+")
+_VERSION = re.compile(r"[\w.*+!,<>=~-]*")  # no space, "@", "/" or ":"
 _PYTHON = re.compile(r"python(3(\.\d+)?)?")
 # The only package commands taken from someone else: these verbs, then names
 _VERBS = {
@@ -360,6 +362,8 @@ def unverified_note(names: list[str], module: str) -> str:
 
 def check_name(name: str, project_path: str) -> tuple[str | None, str]:
     """A package name someone else suggested: (name to use or None, why not)."""
+    if not is_pip_name(name):
+        return None, f"'{name}' is not a package name."
     if name in IMPORT_TO_PACKAGE and name not in IMPORT_TO_PACKAGE.values():
         return IMPORT_TO_PACKAGE[name], ""
     if name.lower() in WELL_KNOWN or name in IMPORT_TO_PACKAGE.values():
@@ -370,6 +374,11 @@ def check_name(name: str, project_path: str) -> tuple[str | None, str]:
         return None, f"'{name}' looks like one of your own files."
     status, note = check_on_pypi(name)
     return (name, "") if status == "ok" else (None, note)
+
+
+def is_pip_name(name: str) -> bool:
+    """A plain registry name: not a path, a URL or an archive file."""
+    return bool(_VALID_NAME.fullmatch(name)) and not name.lower().endswith(_ARCHIVES)
 
 
 def is_npm_name(name: str) -> bool:
@@ -429,7 +438,7 @@ def _screen_command(
             continue
         named += 1
         if removing:
-            if not (is_npm_name(word) if module == "node" else _VALID_NAME.fullmatch(word)):
+            if not (is_npm_name if module == "node" else is_pip_name)(word):
                 return None, refused, []
             checked.append(word)
         elif module == "node":
@@ -498,9 +507,12 @@ def screen_packages(
             item.update(name=checked[:1] + name, version=version or None, extras=[])
             kept.append(item)
             continue
-        requirement = _REQUIREMENT.match(str(item.get("name", "")).strip())
-        name, why = (check_name(requirement.group(1), project_path) if requirement
-                     else (None, f"'{item.get('name')}' is not a package name."))
+        requirement = _REQUIREMENT.fullmatch(str(item.get("name", "")).strip())
+        plain = (requirement
+                 and _VERSION.fullmatch(str(item.get("version") or ""))
+                 and all(_EXTRA.fullmatch(str(e)) for e in item.get("extras") or []))
+        name, why = (check_name(requirement.group(1), project_path) if plain
+                     else (None, f"'{item.get('name')}' is not a plain package, version and extras."))
         if name is None:
             notes.append(f"Left out '{item.get('name')}'. {why}")
             continue
