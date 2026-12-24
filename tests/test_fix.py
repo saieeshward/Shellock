@@ -1,5 +1,7 @@
 """The fix command, end to end, with no AI and no network."""
 
+from pathlib import Path
+
 import pytest
 from typer.testing import CliRunner
 
@@ -280,3 +282,23 @@ def test_the_module_is_picked_from_the_error(error, module, tmp_path):
 def test_a_python_error_naming_node_is_diagnosed_as_python():
     out = fix("ImportError: cannot import name 'Node' from 'anytree'")
     assert "'anytree' is installed but has no 'Node'" in out.output, out.output
+
+
+@pytest.mark.parametrize("plain", [True, False])
+def test_the_fix_screen_shows_the_command_that_will_run(plain, monkeypatch, tmp_path):
+    env, ran = environment(monkeypatch, tmp_path / "a-fairly-long-folder-name" / "another-one")
+    if not plain:
+        monkeypatch.delenv("SHELLOCK_PLAIN")
+        monkeypatch.setenv("COLUMNS", "40")  # narrow: a command must not be broken up
+    out = fix("ModuleNotFoundError: No module named 'cv2'", "n\n")
+    assert f"→ {env}/bin/pip install opencv-python" in out.output, out.output
+    assert ran == []
+
+
+def test_the_stored_fix_keeps_the_plain_command(monkeypatch, tmp_path):
+    env, ran = environment(monkeypatch, tmp_path)
+    error = "ModuleNotFoundError: No module named 'cv2'"
+    out = fix(error, "y\n")
+    assert ran == [f"{env}/bin/pip install opencv-python"], out.output
+    stored = registry.lookup_learned_fix(registry.fingerprint_error(error))
+    assert stored["commands"] == ["pip install opencv-python"]

@@ -479,7 +479,9 @@ def show_diagnosis(result: DiagnosisResult, can_run: bool = True) -> bool:
             if title:
                 console.print(f"\n  [bold]{title}[/]")
             for line in lines:
-                console.print(f"  {escape(line)}", highlight=False)
+                # A command is never broken over lines: it must read as it runs
+                console.print(f"  {escape(line)}", highlight=False,
+                              soft_wrap=line.startswith("→ "))
 
         console.print()
         if not (can_run and result.fix.get("commands")):

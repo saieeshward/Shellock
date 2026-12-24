@@ -744,7 +744,11 @@ def fix(
     # Show diagnosis and ask to apply
     proposed = (diagnosis.fix or {}).get("commands") or []
     runnable = _env_commands(proposed, spec, module_name) if proposed else None
-    should_apply = ui.show_diagnosis(diagnosis, can_run=runnable is not None)
+    # What is shown before asking is what will run; the record keeps the plain form
+    shown = diagnosis
+    if runnable is not None:
+        shown = diagnosis.model_copy(update={"fix": {**diagnosis.fix, "commands": runnable}})
+    should_apply = ui.show_diagnosis(shown, can_run=runnable is not None)
 
     if should_apply:
         fix_commands = runnable
