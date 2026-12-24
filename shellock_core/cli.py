@@ -1596,7 +1596,8 @@ def _write_generated(path: str, content: str) -> None:
         raise typer.Exit(1)
     try:
         os.makedirs(os.path.dirname(target), exist_ok=True)
-        Path(target).write_text(content)
+        # as bytes, so the locale cannot fail after the old file is emptied
+        Path(target).write_bytes(content.encode("utf-8"))
     except OSError as error:
         ui.show_error(f"Not written: {path}: {error.strerror}.")
         raise typer.Exit(1) from None

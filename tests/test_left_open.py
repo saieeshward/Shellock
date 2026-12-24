@@ -603,3 +603,19 @@ def test_r3_a_name_in_a_lock_file_cannot_add_a_line():
     out = shellock("info", "e")
     assert out.exit_code == 0, out.output
     assert not any(line.startswith(("FORGED", "==1")) for line in out.output.split("\n"))
+
+
+# ── R4: a locale that cannot write the value ────────────────────
+
+
+@posix_only
+@pytest.mark.parametrize("kind", GENERATED)
+def test_r4_generate_writes_utf8_whatever_the_locale(kind, project):
+    saved(packages=[PackageSpec(name="flask-名")], env_vars={"A": "名"})
+    written = Path(GENERATED[kind])
+    written.parent.mkdir(parents=True, exist_ok=True)
+    written.write_text("mine")
+    args = ["dockerfile"] if kind == "dockerfile" else ["ci", "--provider", kind]
+    done = real_shellock(project, "generate", *args, HOME=str(Path.home()), **ASCII_LOCALE)
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert "名" in written.read_text(encoding="utf-8")
