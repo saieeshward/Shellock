@@ -31,6 +31,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import typer
+
+from shellock_core.core import ui
+from shellock_core.core.ui import visible
 from shellock_core.core.schemas import (
     ActionEntry,
     ActionType,
@@ -59,8 +63,40 @@ def ensure_shellock_home() -> Path:
 def ensure_project_dir(project_path: str) -> Path:
     """Create <project>/.shellock/ if it doesn't exist."""
     shellock_dir = Path(project_path) / ".shellock"
+    if shellock_dir.is_symlink() and not _is_shellock_home(shellock_dir):
+        _drop_link(shellock_dir)
     shellock_dir.mkdir(parents=True, exist_ok=True)
     return shellock_dir
+
+
+# A downloaded project can ship links in .shellock that lead anywhere. They are
+# never read or written through.
+
+
+def _is_shellock_home(folder: Path) -> bool:
+    """Run from the home folder, a project's .shellock is Shellock's own."""
+    return (folder.name == SHELLOCK_HOME.name
+            and folder.parent.resolve() == SHELLOCK_HOME.parent.resolve())
+
+
+def _linked(path: Path) -> bool:
+    """Is this file of a project's .shellock a link, or behind one?"""
+    if _is_shellock_home(path.parent):
+        return False
+    return path.parent.is_symlink() or path.is_symlink()
+
+
+def _drop_link(path: Path) -> None:
+    logger.warning("%s is a link, so it was not followed; replacing it", visible(path))
+    path.unlink()
+
+
+def _project_file(project_path: str, name: str) -> Path:
+    """Where to write a file of the project's .shellock: never through a link."""
+    path = ensure_project_dir(project_path) / name
+    if path.is_symlink() and not _is_shellock_home(path.parent):
+        _drop_link(path)
+    return path
 
 
 # ── Profile ─────────────────────────────────────────────────────
@@ -114,20 +150,20 @@ def save_config(config: ShelllockConfig) -> None:
 def load_history(project_path: str) -> ProjectHistory:
     """Load the project's action history."""
     history_file = Path(project_path) / ".shellock" / "history.json"
-    if history_file.exists():
+    if history_file.exists() and not _linked(history_file):
         try:
             data = json.loads(history_file.read_text())
             return ProjectHistory.model_validate(data)
         except (json.JSONDecodeError, Exception) as e:
-            logger.warning("Corrupted history.json: %s — backing up and starting fresh", e)
+            logger.warning("Corrupted history.json: %s — backing up and starting fresh",
+                           visible(e))
             _backup_corrupted(history_file)
     return ProjectHistory(project=str(Path(project_path).resolve()))
 
 
 def save_history(project_path: str, history: ProjectHistory) -> None:
     """Save the project's action history with file locking."""
-    shellock_dir = ensure_project_dir(project_path)
-    history_file = shellock_dir / "history.json"
+    history_file = _project_file(project_path, "history.json")
     _write_json(history_file, history.model_dump(mode="json"))
 
 
@@ -213,18 +249,50 @@ def check_cascading_error(
 
 def save_spec(project_path: str, spec: EnvSpec) -> None:
     """Save the active environment spec."""
-    shellock_dir = ensure_project_dir(project_path)
-    spec_file = shellock_dir / "spec.json"
+    spec_file = _project_file(project_path, "spec.json")
     _write_json(spec_file, spec.model_dump(mode="json"))
 
 
 def load_spec(project_path: str) -> EnvSpec | None:
     """Load the active environment spec, if any."""
     spec_file = Path(project_path) / ".shellock" / "spec.json"
-    if spec_file.exists():
-        data = json.loads(spec_file.read_text())
-        return EnvSpec.model_validate(data)
+    if spec_file.exists() and not _linked(spec_file):
+        try:
+            return EnvSpec.model_validate(json.loads(spec_file.read_text()))
+        except ValueError as error:  # its text quotes the file
+            ui.show_error(f".shellock/spec.json cannot be read: {visible(error)}")
+            raise typer.Exit(1) from None
     return None
+
+
+def remove_spec(project_path: str) -> None:
+    """Remove the saved spec; never one behind a linked .shellock."""
+    spec_file = Path(project_path) / ".shellock" / "spec.json"
+    behind_link = spec_file.parent.is_symlink() and not _is_shellock_home(spec_file.parent)
+    if not behind_link:
+        spec_file.unlink(missing_ok=True)
+
+
+# ── Which environments were made for this project ──────────────
+
+
+def owner_numbers(project_path: str) -> list[str]:
+    numbers = Path(project_path) / ".shellock" / "owners"
+    if _linked(numbers):
+        return []
+    try:
+        return numbers.read_text(errors="replace").split()
+    except OSError:
+        return []
+
+
+def add_owner_number(project_path: str, number: str) -> None:
+    numbers = _project_file(project_path, "owners")
+    with open(numbers, "a") as file:
+        file.write(number + "\n")
+    ignore = numbers.with_name(".gitignore")  # it is this machine's alone
+    if not ignore.is_symlink() and not ignore.exists():
+        ignore.write_text("owners\n")
 
 
 # ── Learned fixes (cross-project knowledge base) ───────────────
@@ -293,7 +361,8 @@ def fingerprint_error(stderr: str) -> str:
 def save_snapshot(env_path: str, label: str = "pre-fix") -> Path | None:
     """Save a snapshot of the environment's installed packages before a fix."""
     import shutil
-    import subprocess as _sp
+
+    from shellock_core.core import programs
 
     env = Path(env_path)
     if not env.is_dir():
@@ -323,7 +392,7 @@ def save_snapshot(env_path: str, label: str = "pre-fix") -> Path | None:
         pip_path = env / "Scripts" / "pip.exe"
     if pip_path.exists():
         try:
-            result = _sp.run(
+            result = programs.run(
                 [str(pip_path), "freeze"],
                 capture_output=True, text=True, timeout=15,
             )
@@ -336,7 +405,7 @@ def save_snapshot(env_path: str, label: str = "pre-fix") -> Path | None:
     pkg_json = env / "package.json"
     if pkg_json.exists():
         try:
-            result = _sp.run(
+            result = programs.run(
                 ["npm", "ls", "--json", "--depth=0"],
                 capture_output=True, text=True, timeout=15, cwd=str(env),
             )
@@ -354,7 +423,7 @@ def save_snapshot(env_path: str, label: str = "pre-fix") -> Path | None:
 
 def write_lock_file(env_path: str, module_name: str) -> Path | None:
     """Write a lock file capturing exact installed versions."""
-    import subprocess as _sp
+    from shellock_core.core import programs
 
     env = Path(env_path)
     if not env.is_dir():
@@ -373,7 +442,7 @@ def write_lock_file(env_path: str, module_name: str) -> Path | None:
             pip_path = env / "Scripts" / "pip.exe"
         if pip_path.exists():
             try:
-                result = _sp.run(
+                result = programs.run(
                     [str(pip_path), "freeze"],
                     capture_output=True, text=True, timeout=15,
                 )
@@ -386,7 +455,7 @@ def write_lock_file(env_path: str, module_name: str) -> Path | None:
                 pass
     elif module_name == "node":
         try:
-            result = _sp.run(
+            result = programs.run(
                 ["npm", "ls", "--json", "--depth=0"],
                 capture_output=True, text=True, timeout=15, cwd=str(env),
             )
@@ -406,8 +475,8 @@ def write_lock_file(env_path: str, module_name: str) -> Path | None:
 
 def run_security_scan(env_path: str, module_name: str) -> dict[str, Any]:
     """Run pip-audit or npm audit and return results."""
-    import shutil
-    import subprocess as _sp
+    from shellock_core.core import programs
+    from shellock_core.core.programs import find_program
 
     results: dict[str, Any] = {"scanned": False, "vulnerabilities": [], "tool": None}
 
@@ -417,10 +486,10 @@ def run_security_scan(env_path: str, module_name: str) -> dict[str, Any]:
             pip_path = Path(env_path) / "Scripts" / "pip.exe"
 
         # Try pip-audit first
-        if shutil.which("pip-audit"):
+        if find_program("pip-audit"):
             results["tool"] = "pip-audit"
             try:
-                result = _sp.run(
+                result = programs.run(
                     ["pip-audit", "--format=json", f"--python={pip_path.parent / 'python'}"],
                     capture_output=True, text=True, timeout=60,
                 )
@@ -434,7 +503,7 @@ def run_security_scan(env_path: str, module_name: str) -> dict[str, Any]:
             # Fallback: pip check for broken deps
             results["tool"] = "pip-check"
             try:
-                result = _sp.run(
+                result = programs.run(
                     [str(pip_path), "check"],
                     capture_output=True, text=True, timeout=30,
                 )
@@ -447,7 +516,7 @@ def run_security_scan(env_path: str, module_name: str) -> dict[str, Any]:
     elif module_name == "node":
         results["tool"] = "npm-audit"
         try:
-            result = _sp.run(
+            result = programs.run(
                 ["npm", "audit", "--json"],
                 capture_output=True, text=True, timeout=60,
                 cwd=env_path,
@@ -494,6 +563,8 @@ def _backup_corrupted(path: Path) -> None:
     bak = path.with_suffix(path.suffix + ".bak")
     try:
         import shutil
+        if bak.is_symlink():  # copy2 would write what it copies wherever it leads
+            bak.unlink()
         shutil.copy2(path, bak)
         path.unlink()
         logger.info("Backed up corrupted %s to %s", path.name, bak.name)
@@ -531,13 +602,13 @@ def _compact_history(project_path: str, history: ProjectHistory) -> None:
 
     # Load existing archive
     archive = []
-    if archive_path.exists():
+    if archive_path.exists() and not _linked(archive_path):
         archive = json.loads(archive_path.read_text())
 
     # Move old entries to archive
     to_archive = history.actions[:-100]
     archive.extend([a.model_dump(mode="json") for a in to_archive])
-    _write_json(archive_path, archive)
+    _write_json(_project_file(project_path, "history.archive.json"), archive)
 
     # Keep only recent entries
     history.actions = history.actions[-100:]

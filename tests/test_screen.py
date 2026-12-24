@@ -76,7 +76,7 @@ def test_only_known_command_shapes_are_kept(module, command, tmp_path):
     ("python", "pip install --upgrade numpy", "pip install --upgrade numpy"),
     ("python", "pip uninstall -y flask", "pip uninstall -y flask"),
     ("python", "python3.11 -m pip install flask", "pip install flask"),
-    ("python", "python3 -m venv .venv", "python3 -m venv .venv"),
+    ("python", "python3 -m venv .venv", "python3 -I -m venv .venv"),
     ("node", "npm init -y", "npm init -y"),
     ("node", "npm install --legacy-peer-deps", "npm install --legacy-peer-deps"),
     ("node", "npm uninstall express", "npm uninstall express"),
@@ -196,7 +196,7 @@ def test_extras_survive_screening(requirement, tmp_path):
 @pytest.mark.parametrize("module,command,kept", [
     ("node", "npm i express", "npm install express"),
     ("node", "npm add express", "npm install express"),
-    ("python", "python3.11 -m venv .venv", "python3.11 -m venv .venv"),
+    ("python", "python3.11 -m venv .venv", "python3.11 -I -m venv .venv"),
     ("python", "pip install --upgrade pip wheel", "pip install --upgrade pip wheel"),
 ])
 def test_everyday_spellings_are_kept_and_can_run(module, command, kept, tmp_path):
@@ -261,7 +261,10 @@ def test_a_near_miss_is_not_a_listed_package(name, monkeypatch, tmp_path):
     ("node", "yarn install"),
 ])
 def test_common_safe_commands_are_kept(module, command, tmp_path):
-    assert packages.screen_fix({"commands": [command]}, module, str(tmp_path))["commands"] == [command]
+    # Python is now told not to import from the project folder
+    kept = command.replace(" -m ", " -I -m ")
+    assert packages.screen_fix({"commands": [command]}, module, str(tmp_path))["commands"] == [kept]
+    command = kept
     ecosystem = PythonModule() if module == "python" else NodeModule()
     [checked] = dispatcher.validate_commands(
         [Command(command=command)], ecosystem.allowed_commands, ecosystem.blocked_patterns)

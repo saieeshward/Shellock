@@ -23,6 +23,7 @@ import subprocess
 from dataclasses import dataclass, field
 from typing import Any
 
+from shellock_core.core.programs import child_env, find_program
 from shellock_core.core.schemas import Command, Impact
 
 logger = logging.getLogger(__name__)
@@ -32,7 +33,7 @@ ALWAYS_BLOCKED = [r"\b(curl|wget)\b[^\n]*\|\s*(sudo\s+)?(ba|z|da)?sh\b"]
 
 
 # What both cmd.exe and a Windows program take exactly as written
-_WINDOWS_PLAIN = re.compile(r"[\w.:/\\\[\]@+~,=-]+")
+_WINDOWS_PLAIN = re.compile(r"[\w.:/\\\[\]@+~-]+")
 # The first word of a command, where part of it may be quoted and hold spaces
 _PROGRAM = re.compile(r"""(?:"[^"]*"|'[^']*'|[^\s"'])+""")
 
@@ -199,7 +200,12 @@ def execute_commands(
         # Show progress
         _show_progress(step, total, cmd.description or cmd.command)
         logger.info("Executing: %s", cmd.command)
-        cmd_result = _run_command(cmd.command, work_dir, env)
+        cmd_env = env
+        if cmd.command.split()[:2] == ["npm", "init"]:
+            # It needs neither, and a folder above may name a workspace to create
+            cmd_env = {**env, "npm_config_workspaces": "false",
+                       "npm_config_ignore_scripts": "true"}
+        cmd_result = _run_command(cmd.command, work_dir, cmd_env)
         result.results.append(cmd_result)
 
         if not cmd_result.success:
@@ -221,15 +227,15 @@ def execute_rollback_commands(
     commands: list[str],
     cwd: str,
 ) -> DispatchResult:
-    """Execute rollback commands directly, bypassing allowlist/blocked-pattern checks.
+    """Execute rollback commands.
 
-    Rollback commands are emitted by trusted module code (not user input or
-    LLM output), so they do not go through validate_commands().  They are run
+    The caller passes only what core.rollback.screen() kept: the stored
+    commands come from a file in the project.  They are run
     sequentially with best-effort semantics — all commands are attempted even
     if one fails, to maximise the chance of a clean undo.
     """
     result = DispatchResult()
-    env = os.environ.copy()
+    env = _npm_rollback_env(os.environ.copy())
     total = len(commands)
 
     for step, cmd_str in enumerate(commands, 1):
@@ -254,6 +260,28 @@ def execute_rollback_commands(
     return result
 
 
+def _npm_rollback_env(env: dict[str, str]) -> dict[str, str]:
+    """*env* with settings that no .npmrc in a project can change.
+
+    "npm uninstall" also fetches dependencies that are not installed. npm 10
+    runs a git dependency's "prepare" despite --ignore-scripts, and installs it
+    with a second npm which reads that repository's own .npmrc.
+    """
+    git = "git" if os.name != "nt" else find_program("git") or os.devnull
+    settings = {
+        "ignore_scripts": "true",
+        "script_shell": os.devnull,  # a script that is tried anyway cannot start
+        "node_options": env.get("NODE_OPTIONS") or " ",  # empty would be ignored
+        "git": git,
+        "global": "false",
+        "location": "project",
+        "update_notifier": "false",
+    }
+    ours = {f"npm_config_{name}": value for name, value in settings.items()}
+    kept = {k: v for k, v in env.items() if k.lower().replace("-", "_") not in ours}
+    return {**kept, **ours}
+
+
 def _run_command(
     command: str,
     cwd: str,
@@ -265,6 +293,14 @@ def _run_command(
     import select
     import sys
     import threading
+
+    # Nothing is looked for in the current folder, a project's
+    env = child_env(env)
+    if os.name == "nt":
+        # shell=True reads COMSPEC, and without it looks for "cmd.exe" here first
+        if not os.environ.get("COMSPEC"):
+            os.environ["COMSPEC"] = os.path.join(
+                os.environ.get("SystemRoot", r"C:\Windows"), "System32", "cmd.exe")
 
     try:
         proc = subprocess.Popen(

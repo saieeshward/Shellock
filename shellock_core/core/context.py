@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import os
 import platform
-import shutil
 import socket
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
+from shellock_core.core import programs
+from shellock_core.core.programs import find_program
 from shellock_core.core.schemas import LLMTier, SystemInfo
 
 
@@ -130,7 +131,7 @@ def _detect_package_managers() -> list[str]:
                    "npm", "yarn", "pnpm", "cargo", "go", "gem",
                    "conda", "pipx", "pyenv", "nvm"]
     for mgr in candidates:
-        if shutil.which(mgr):
+        if find_program(mgr):
             managers.append(mgr)
     return managers
 
@@ -144,7 +145,7 @@ def _detect_llm_provider() -> str | None:
     if _check_port(1234):
         return "lm-studio"
     # llama.cpp server
-    if shutil.which("llama-server") or shutil.which("llama-cli"):
+    if find_program("llama-server") or find_program("llama-cli"):
         return "llama.cpp"
     return None
 
@@ -154,7 +155,7 @@ def _detect_llm_model() -> str | None:
     provider = _detect_llm_provider()
     if provider == "ollama":
         try:
-            result = subprocess.run(
+            result = programs.run(
                 ["ollama", "list"],
                 capture_output=True, text=True, timeout=5,
             )
@@ -205,7 +206,7 @@ def _detect_cpu_model() -> str:
     if sys.platform == "darwin":
         # Intel Mac: brand string is in machdep.cpu.brand_string
         try:
-            result = subprocess.run(
+            result = programs.run(
                 ["sysctl", "-n", "machdep.cpu.brand_string"],
                 capture_output=True, text=True, timeout=2,
             )
@@ -215,14 +216,14 @@ def _detect_cpu_model() -> str:
             pass
         # Apple Silicon: use hw.model (e.g. "Apple M2 Pro")
         try:
-            result = subprocess.run(
+            result = programs.run(
                 ["sysctl", "-n", "hw.model"],
                 capture_output=True, text=True, timeout=2,
             )
             model = result.stdout.strip()
             if result.returncode == 0 and model:
                 # hw.model gives e.g. "Mac14,3"; try system_profiler for human name
-                sp = subprocess.run(
+                sp = programs.run(
                     ["system_profiler", "SPHardwareDataType"],
                     capture_output=True, text=True, timeout=5,
                 )
@@ -256,7 +257,7 @@ def _detect_cpu_model() -> str:
             pass
         # wmic fallback (deprecated on Windows 11 but may still work)
         try:
-            result = subprocess.run(
+            result = programs.run(
                 ["wmic", "cpu", "get", "name"],
                 capture_output=True,
                 text=True,
@@ -336,7 +337,7 @@ def _detect_accelerators() -> tuple[str | None, bool, bool]:
 
     if not gpu_info:
         try:
-            result = subprocess.run(
+            result = programs.run(
                 ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
                 capture_output=True, text=True, timeout=3,
             )

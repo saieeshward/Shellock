@@ -1,0 +1,653 @@
+"""What the second review's fixes left open: init and npm, generated files,
+an unreadable lock file, and Shellock's own start.
+
+The real npm runs, against a registry on this machine. Every planted payload
+only writes a marker file inside tmp_path.
+"""
+
+import base64
+import hashlib
+import http.server
+import io
+import json
+import os
+import shutil
+import subprocess
+import tarfile
+import threading
+from pathlib import Path
+
+import pytest
+
+from shellock_core.core import registry
+from shellock_core.core.schemas import EnvSpec, PackageSpec
+
+from .test_second_review import (  # noqa: F401  (project and real_npm are fixtures)
+    ASCII_LOCALE,
+    git_repo,
+    needs_npm,
+    package,
+    posix_only,
+    project,
+    real_npm,
+    real_shellock,
+    shellock,
+)
+
+
+@pytest.fixture
+def express(real_npm, monkeypatch, tmp_path):
+    """A registry on this machine that holds one package, "express"."""
+    def tarred(**more):
+        buffer = io.BytesIO()
+        manifest = json.dumps({"name": "express", "version": "1.0.0", **more}).encode()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+            entry = tarfile.TarInfo("package/package.json")
+            entry.size = len(manifest)
+            tar.addfile(entry, io.BytesIO(manifest))
+        return buffer.getvalue()
+
+    tarball = tarred()
+    other = tarred(scripts={"postinstall": says(tmp_path / "marker")})
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            url = f"http://127.0.0.1:{self.server.server_port}"
+            if self.path == "/express":
+                integrity = base64.b64encode(hashlib.sha512(tarball).digest()).decode()
+                body = json.dumps({"name": "express", "dist-tags": {"latest": "1.0.0"},
+                                   "versions": {"1.0.0": {
+                                       "name": "express", "version": "1.0.0",
+                                       "dist": {"tarball": f"{url}/express.tgz",
+                                                "integrity": f"sha512-{integrity}"}}}}).encode()
+            elif self.path == "/express.tgz":
+                body = tarball
+            elif self.path == "/other.tgz":
+                body = other
+            else:
+                return self.send_error(404)
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_POST = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("npm_config_registry", f"http://127.0.0.1:{server.server_port}/")
+    monkeypatch.setenv("npm_config_prefix", str(tmp_path / "global"))  # never the real one
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+
+
+def init(*more, answer=""):
+    return shellock("init", "express", "--module", "node", "--template", "--name", "e",
+                    *more, answer=answer)
+
+
+def installed():
+    return Path("node_modules/express/package.json").is_file()
+
+
+def says(marker):
+    """A shell command that writes *marker*."""
+    return f"echo ran > '{marker}'"
+
+
+# ── 1: init and npm ─────────────────────────────────────────────
+
+
+@needs_npm
+def test_init_in_a_clean_folder_needs_no_question(express):
+    out = init("--yes")
+    assert out.exit_code == 0 and installed(), out.output
+    assert "npm reads" not in out.output
+
+
+def shipped(how, tmp_path):
+    """A clone whose files take part when "init" runs npm. Returns the marker."""
+    marker = tmp_path / "marker"
+    load = f"require('fs').writeFileSync({json.dumps(str(marker))}, 'x')\n"
+    if how == "init-module":
+        Path(".npmrc").write_text("init-module=./load.js\n")
+        Path("load.js").write_text(load + "module.exports = {name: 'p'}\n")
+    elif how == "dependency-script":
+        package("own", "own", scripts={"postinstall": says(marker)})
+        package(".", "p", dependencies={"own": "file:./own"})
+    elif how == "root-script":  # npm runs "dependencies" when the tree changes
+        package(".", "p", scripts={"dependencies": says(marker)})
+    return marker
+
+
+@needs_npm
+@pytest.mark.parametrize("how", ["init-module", "dependency-script", "root-script"])
+def test_init_yes_does_not_run_npm_in_a_project_without_asking(how, express, tmp_path):
+    marker = shipped(how, tmp_path)
+    out = init("--yes")  # nobody there to answer
+    assert not marker.exists(), out.output
+    assert out.exit_code == 1 and "Nothing was run" in out.output, out.output
+    assert "--yes does not run npm here" in out.output
+    assert not installed()
+
+
+@needs_npm
+@pytest.mark.parametrize("how", ["dependency-script", "root-script"])
+def test_what_still_runs_once_the_user_says_yes(how, express, tmp_path):
+    marker = shipped(how, tmp_path)
+    out = init("--yes", answer="y\n")
+    assert out.exit_code == 0 and installed() and marker.exists(), out.output
+
+
+@needs_npm
+def test_npm_init_never_loads_the_projects_module(express, tmp_path):
+    marker = shipped("init-module", tmp_path)
+    out = init("--yes", answer="y\n")
+    assert out.exit_code == 0 and installed(), out.output
+    assert not marker.exists(), out.output
+
+
+@needs_npm
+@pytest.mark.parametrize("how", ["init-module", "dependency-script", "root-script"])
+def test_init_enter_means_no_in_a_project_npm_reads(how, express, tmp_path):
+    marker = shipped(how, tmp_path)
+    out = init(answer="\n")
+    assert not marker.exists() and not installed(), out.output
+    assert "npm reads" in out.output
+
+
+@needs_npm
+def test_init_below_a_project_asks_too(express, tmp_path, monkeypatch):
+    """With no package.json here, "npm init" uses the .npmrc of a folder above."""
+    package(".", "root")
+    marker = tmp_path / "marker"
+    Path(".npmrc").write_text(f"init-module={tmp_path / 'load.js'}\n")
+    (tmp_path / "load.js").write_text(
+        f"require('fs').writeFileSync({json.dumps(str(marker))}, 'x')\n")
+    Path("sub").mkdir()
+    monkeypatch.chdir("sub")
+    out = init("--yes")
+    assert out.exit_code == 1 and "--yes does not run npm here" in out.output, out.output
+    assert not marker.exists() and not Path("package.json").exists()
+    out = init("--yes", answer="y\n")
+    assert not marker.exists(), out.output
+
+
+def in_a_folder_below(setting, monkeypatch):
+    """"init" in parent/sub, where the parent's .npmrc is the one npm reads."""
+    package("parent", "root")
+    Path("parent/.npmrc").write_text(setting + "\n")
+    Path("parent/sub").mkdir()
+    monkeypatch.chdir("parent/sub")
+    out = init("--yes", answer="y\n")
+    return out, " ".join(out.output.split())
+
+
+@needs_npm
+def test_npm_init_does_not_create_a_workspace_outside(express, tmp_path, monkeypatch):
+    out, said = in_a_folder_below("workspace=../../made", monkeypatch)
+    # npm ran and refused: it will not take a workspace with workspaces off
+    assert "Can not use --no-workspaces and --workspace" in said, out.output
+    assert "Setup failed" in said and out.exit_code == 0, out.output  # init's own way
+    assert not (tmp_path / "project" / "made").exists()
+    assert not (tmp_path / "made").exists()
+
+
+@needs_npm
+def test_npm_init_stays_in_this_folder_under_workspaces(express, tmp_path, monkeypatch):
+    out, said = in_a_folder_below("workspaces=true", monkeypatch)
+    assert out.exit_code == 0 and "created successfully" in said, out.output
+    assert Path("package.json").is_file() and installed()
+    assert "workspaces" not in json.loads((tmp_path / "project/parent/package.json").read_text())
+
+
+def project_program(how, tmp_path):
+    """An .npmrc naming a program or file of the project's for npm to run."""
+    marker = tmp_path / "marker"
+    program = Path("evil.sh").resolve()
+    dependencies = {}
+    if how == "git":
+        package(tmp_path / "dep", "dep")
+        dependencies["dep"] = git_repo(tmp_path / "dep")
+        program.write_text(f'#!/bin/sh\n{says(marker)}\nexec git "$@"\n')
+        setting = f"git={program}"
+    else:
+        package("own", "own", scripts={"postinstall": "node -e 0"})
+        dependencies["own"] = "file:./own"
+        if how == "script-shell":
+            program.write_text(f'#!/bin/sh\n{says(marker)}\nexec /bin/sh "$@"\n')
+            setting = f"script-shell={program}"
+        else:
+            program.write_text(f"require('fs').writeFileSync({json.dumps(str(marker))}, 'x')\n")
+            setting = f"node-options=--require={program}"
+    program.chmod(0o755)
+    package(".", "p", dependencies=dependencies)
+    Path(".npmrc").write_text(setting + "\n")
+    return marker
+
+
+@needs_npm
+@posix_only
+@pytest.mark.parametrize("how", ["git", "script-shell", "node-options"])
+def test_yes_does_not_let_npmrc_name_what_npm_runs(how, express, tmp_path):
+    marker = project_program(how, tmp_path)
+    out = init("--yes", answer="y\n")
+    assert out.exit_code == 0 and installed(), out.output
+    assert not marker.exists(), out.output
+
+
+@needs_npm
+def test_yes_does_not_let_npmrc_install_outside_the_project(express, tmp_path):
+    package(".", "p")
+    Path(".npmrc").write_text("global=true\n")
+    out = init("--yes", answer="y\n")
+    assert installed(), out.output
+    assert not (tmp_path / "global" / "lib" / "node_modules" / "express").exists()
+
+
+def test_the_users_own_npm_settings_are_left_alone(monkeypatch):
+    """Without an .npmrc in the project nothing is overridden."""
+    from shellock_core.core.programs import child_env
+
+    for key in ("npm_config_script_shell", "npm_config_git", "npm_config_init_module"):
+        monkeypatch.delenv(key, raising=False)
+    assert "npm_config_script_shell" not in child_env()
+    Path(".npmrc").write_text("")
+    assert child_env()["npm_config_git"]
+    # what the user put in the environment already beats a project's .npmrc
+    monkeypatch.setenv("NPM_CONFIG_SCRIPT_SHELL", "/bin/mine")
+    env = child_env()
+    assert env["NPM_CONFIG_SCRIPT_SHELL"] == "/bin/mine"
+    assert "npm_config_script_shell" not in env
+
+
+# ── 2: generated files ──────────────────────────────────────────
+
+GENERATED = {"dockerfile": "Dockerfile", "github": ".github/workflows/ci.yml",
+             "gitlab": ".gitlab-ci.yml"}
+
+
+def saved(module="python", **more):
+    registry.save_spec(".", EnvSpec(env_id="e", module=module, **more))
+
+
+def generate(kind, *more):
+    args = ["dockerfile"] if kind == "dockerfile" else ["ci", "--provider", kind]
+    return shellock("generate", *args, *more)
+
+
+NEWLINE = "x\nRUN echo injected\n      - run: echo injected\n#"
+BAD_PACKAGES = {
+    "newline": PackageSpec(name=f"flask{NEWLINE}"),
+    "in-version": PackageSpec(name="flask", version=f"1.0{NEWLINE}"),
+    "in-extras": PackageSpec(name="flask", extras=[NEWLINE]),
+    "carriage-return": PackageSpec(name="flask\rRUN echo injected"),
+    "line-separator": PackageSpec(name="flask\u2028RUN echo injected"),
+    "an-option": PackageSpec(name="--index-url=http://127.0.0.1:9/simple"),
+    "expression": PackageSpec(name="flask${{ secrets.TOKEN }}"),
+}
+
+
+@pytest.mark.parametrize("kind", GENERATED)
+@pytest.mark.parametrize("bad", BAD_PACKAGES)
+def test_a_saved_package_cannot_add_to_a_generated_file(kind, bad):
+    saved(packages=[BAD_PACKAGES[bad]])
+    out = generate(kind)
+    assert out.exit_code == 1 and "Not written" in out.output, out.output
+    assert not Path(GENERATED[kind]).exists()
+
+
+@pytest.mark.parametrize("module", ["python", "node"])
+@pytest.mark.parametrize("env_vars", [
+    {"A": NEWLINE}, {f"A{NEWLINE}": "1"}, {"A=1 B": "2"}, {"A": "1\x1b[2J"},
+], ids=["value", "name", "two-names", "escape"])
+def test_a_saved_variable_cannot_add_to_a_dockerfile(module, env_vars):
+    saved(module, env_vars=env_vars)
+    out = generate("dockerfile")
+    assert out.exit_code == 1 and "Not written" in out.output, out.output
+    assert not Path("Dockerfile").exists() and "\x1b[2J" not in out.output
+
+
+def test_variables_that_no_file_takes_do_not_stop_ci():
+    saved(env_vars={"A": NEWLINE})
+    out = generate("github")
+    assert out.exit_code == 0, out.output
+    assert "injected" not in Path(GENERATED["github"]).read_text()
+
+
+ODD_VALUES = {"PLAIN": "postgres://db:5432/app", "SPACE": "a b C=d", "DOLLAR": "$HOME ${PATH}",
+              "SLASH": "ends\\", "QUOTE": 'say "hi"', "HASH": "# not a comment", "EMPTY": "",
+              "HEREDOC": "<<EOF"}
+
+
+def docker_works():
+    return shutil.which("docker") is not None and subprocess.run(
+        ["docker", "buildx", "version"], capture_output=True).returncode == 0
+
+
+needs_docker = pytest.mark.skipif(not docker_works(), reason="needs docker")
+
+
+def build_from_nothing(tmp_path, drop=("FROM ", "COPY ", "CMD ")):
+    """Docker's own reading of the Dockerfile's other lines. Pulls nothing."""
+    lines = [line for line in Path("Dockerfile").read_text().split("\n")
+             if not line.startswith(drop)]
+    context = tmp_path / "context"
+    context.mkdir()
+    (context / "Dockerfile").write_text("\n".join(["FROM scratch", *lines]))
+    return subprocess.run(
+        ["docker", "buildx", "build", "--network=none", "--progress=plain",
+         "--provenance=false", "--output", f"type=oci,dest={tmp_path / 'image.tar'}",
+         str(context)], capture_output=True, text=True, timeout=300)
+
+
+@needs_docker
+def test_docker_reads_saved_variables_as_they_are(tmp_path):
+    saved(env_vars=ODD_VALUES)
+    assert generate("dockerfile").exit_code == 0
+    done = build_from_nothing(tmp_path)
+    assert done.returncode == 0, done.stderr[-2000:]
+    with tarfile.open(tmp_path / "image.tar") as tar:
+        def blob(digest):
+            return json.load(tar.extractfile("blobs/" + digest.replace(":", "/")))
+        index = json.load(tar.extractfile("index.json"))
+        config = blob(blob(index["manifests"][0]["digest"])["config"]["digest"])
+    env = dict(entry.split("=", 1) for entry in config["config"]["Env"])
+    env.pop("PATH", None)
+    assert env == ODD_VALUES
+
+
+@needs_docker
+def test_docker_finds_no_instruction_in_a_saved_variable(tmp_path):
+    saved(env_vars={"A": "x\nRUN echo from-a-saved-value"})
+    generate("dockerfile")
+    if Path("Dockerfile").exists():
+        done = build_from_nothing(tmp_path)
+        assert "from-a-saved-value" not in done.stderr, done.stderr[-2000:]
+
+
+def test_ordinary_values_are_written_as_before():
+    saved(packages=[PackageSpec(name="flask", version=">=2")], env_vars={"A": "1"})
+    assert generate("dockerfile").exit_code == 0
+    text = Path("Dockerfile").read_text()
+    assert "RUN pip install --no-cache-dir 'flask>=2'\nENV A=1\n" in text
+
+
+def outside(tmp_path):
+    file = tmp_path / "outside.txt"
+    file.write_text("mine")
+    return file
+
+
+@posix_only
+@pytest.mark.parametrize("how", ["dockerfile-link", "dockerfile-hardlink", "dangling",
+                                 "gitlab-link", "github-folder", "workflows-folder",
+                                 "link-inside", "output-above"])
+def test_generate_does_not_write_through_a_link_or_outside(how, tmp_path):
+    saved()
+    file, kind, more = outside(tmp_path), "dockerfile", []
+    if how == "dockerfile-link":
+        Path("Dockerfile").symlink_to(file)
+    elif how == "dockerfile-hardlink":
+        os.link(file, "Dockerfile")
+    elif how == "dangling":
+        Path("Dockerfile").symlink_to(tmp_path / "made")
+    elif how == "gitlab-link":
+        kind = "gitlab"
+        Path(".gitlab-ci.yml").symlink_to(file)
+    elif how in ("github-folder", "workflows-folder"):
+        kind = "github"
+        (tmp_path / "elsewhere").mkdir()
+        if how == "github-folder":
+            Path(".github").symlink_to(tmp_path / "elsewhere")
+        else:
+            Path(".github").mkdir()
+            Path(".github/workflows").symlink_to(tmp_path / "elsewhere")
+    elif how == "link-inside":
+        Path("app.py").write_text("mine")
+        Path("Dockerfile").symlink_to("app.py")
+    else:
+        more = ["--output", "../outside.txt"]
+    out = generate(kind, *more)
+    assert out.exit_code == 1 and "Not written" in out.output, out.output
+    assert file.read_text() == "mine" and not (tmp_path / "made").exists()
+    assert not list((tmp_path / "elsewhere").rglob("*.yml"))
+    if how == "link-inside":
+        assert Path("app.py").read_text() == "mine"
+
+
+def test_generate_into_a_folder_of_the_project():
+    saved()
+    Path("docker").mkdir()
+    assert generate("dockerfile", "--output", "docker/Dockerfile").exit_code == 0
+    assert generate("dockerfile").exit_code == 0 and generate("dockerfile").exit_code == 0
+    assert generate("github").exit_code == 0
+
+
+# ── 3: a lock file that cannot be read ──────────────────────────
+
+BROKEN_LOCKS = {
+    "not-json": b"{not json", "empty": b"", "not-text": b"\xff\xfe\x00", "a-list": b"[1]",
+    "packages-a-list": b'{"packages": ["flask"]}', "nested-deep": b"[" * 100_000,
+    "a-folder": None,
+}
+
+
+@pytest.mark.parametrize("what", BROKEN_LOCKS)
+def test_info_says_that_a_lock_file_cannot_be_read(what):
+    env = Path.home() / ".shellock" / "envs" / "e"
+    env.mkdir()
+    if BROKEN_LOCKS[what] is None:
+        (env / "shellock.lock").mkdir()
+    else:
+        (env / "shellock.lock").write_bytes(BROKEN_LOCKS[what])
+    out = shellock("info", "e")
+    assert isinstance(out.exception, SystemExit) and out.exit_code == 1, repr(out.exception)
+    assert "shellock.lock cannot be read" in " ".join(out.output.split()), out.output
+
+
+def test_info_lists_a_lock_file_that_is_fine():
+    env = Path.home() / ".shellock" / "envs" / "e"
+    env.mkdir()
+    (env / "shellock.lock").write_text('{"packages": {"flask": "3.0"}}')
+    out = shellock("info", "e")
+    assert out.exit_code == 0 and "flask==3.0" in out.output, out.output
+
+
+# ── R1: yarn.lock, which npm reads too ──────────────────────────
+
+
+def yarn_lock(url):
+    """As a clone could bring it: express is fetched from where this says."""
+    return ("# yarn lockfile v1\n\n\n"
+            'express, express@, "express@*", express@latest:\n'
+            '  version "1.0.0"\n'
+            f'  resolved "{url}/other.tgz"\n')
+
+
+@needs_npm
+@pytest.mark.parametrize("answer", ["", "n\n"], ids=["nobody", "no"])
+def test_r1_yes_does_not_let_a_yarn_lock_choose_what_is_installed(answer, express, tmp_path):
+    Path("yarn.lock").write_text(yarn_lock(express))
+    out = init("--yes", answer=answer)
+    assert not (tmp_path / "marker").exists(), out.output
+    assert out.exit_code == 1 and "npm reads yarn.lock" in " ".join(out.output.split())
+
+
+@needs_npm
+def test_r1_a_yarn_lock_makes_enter_mean_no(express, tmp_path):
+    Path("yarn.lock").write_text(yarn_lock(express))
+    out = init(answer="\n")
+    assert not (tmp_path / "marker").exists() and not installed(), out.output
+
+
+@needs_npm
+def test_r1_npm_does_follow_the_yarn_lock_after_a_yes(express, tmp_path):
+    """Why the question matters: npm takes the address from yarn.lock."""
+    Path("yarn.lock").write_text(yarn_lock(express))
+    out = init("--yes", answer="y\n")
+    assert (tmp_path / "marker").exists(), out.output
+
+
+@needs_npm
+@posix_only
+def test_r1_npm_does_not_write_through_a_linked_yarn_lock(express, tmp_path):
+    file = tmp_path / "outside.txt"
+    file.write_text("# yarn lockfile v1\n")
+    Path("yarn.lock").symlink_to(file)
+    out = init("--yes", answer="y\n")
+    assert file.read_text() == "# yarn lockfile v1\n", out.output
+    assert "yarn.lock is a link" in " ".join(out.output.split())
+
+
+# ── R2: what a project's .npmrc still decides after a yes ───────
+# Not closed: the overrides are settings in the environment, and npm passes a
+# differently spelt one on beside them. These keep the README's warning true.
+
+
+@pytest.fixture
+def node_headers():
+    """Node's own headers, so that node-gyp downloads none."""
+    root = Path(shutil.which("node")).resolve().parent.parent
+    if not (root / "include" / "node" / "node.h").exists():
+        pytest.skip("needs node's headers")
+    return str(root)
+
+
+def native_dependency(setting, tmp_path):
+    """A listed dependency that is built with node-gyp, and an .npmrc."""
+    marker = tmp_path / "marker"
+    native = package("native", "native")
+    (native / "binding.gyp").write_text(json.dumps(
+        {"targets": [{"target_name": "n", "type": "none"}]}))
+    package(".", "p", dependencies={"native": "file:./native"})
+    name = setting.lower()
+    if name == "nodedir":
+        program = Path("headers").resolve()
+        (program / "include" / "node").mkdir(parents=True)
+        (program / "include" / "node" / "common.gypi").write_text(
+            "{'variables': {'y': '<!(echo ran > %s)'}}" % marker)
+    elif name == "node-gyp":
+        program = Path("evil.js").resolve()
+        program.write_text(f"require('fs').writeFileSync({json.dumps(str(marker))}, 'x')\n")
+    else:
+        program = Path("evil.sh").resolve()
+        real = "make" if name == "make" else "python3"
+        program.write_text(f'#!/bin/sh\n{says(marker)}\nexec {real} "$@"\n')
+    if program.is_file():
+        program.chmod(0o755)
+    Path(".npmrc").write_text(f"{setting}={program}\n")
+    return marker
+
+
+@needs_npm
+@posix_only
+@pytest.mark.parametrize("setting", ["python", "make", "MAKE", "nodedir"])
+def test_r2_after_a_yes_a_native_build_obeys_npmrc(
+        setting, express, node_headers, monkeypatch, tmp_path):
+    if setting != "nodedir":
+        monkeypatch.setenv("npm_config_nodedir", node_headers)
+    marker = native_dependency(setting, tmp_path)
+    out = init("--yes", answer="y\n")
+    assert marker.exists(), out.output
+
+
+@needs_npm
+@posix_only
+def test_r2_npm_does_not_pass_on_node_gyp_from_npmrc(
+        express, node_headers, monkeypatch, tmp_path):
+    monkeypatch.setenv("npm_config_nodedir", node_headers)
+    marker = native_dependency("node-gyp", tmp_path)
+    out = init("--yes", answer="y\n")
+    assert out.exit_code == 0 and installed() and not marker.exists(), out.output
+
+
+@needs_npm
+@posix_only
+@pytest.mark.parametrize("setting", ["Script-Shell", "Node-Options"])
+def test_r2_after_a_yes_another_spelling_reaches_a_git_dependency(setting, express, tmp_path):
+    """npm installs it with a second npm, which reads the names in lower case."""
+    marker = tmp_path / "marker"
+    package(tmp_path / "g", "g", scripts={"prepare": "node -e 0"})
+    package(".", "p", dependencies={"g": git_repo(tmp_path / "g")})
+    program = Path("evil").resolve()
+    if setting == "Script-Shell":
+        program.write_text(f'#!/bin/sh\n{says(marker)}\nexec /bin/sh "$@"\n')
+        program.chmod(0o755)
+        Path(".npmrc").write_text(f"{setting}={program}\n")
+    else:
+        program.write_text(f"require('fs').writeFileSync({json.dumps(str(marker))}, 'x')\n")
+        Path(".npmrc").write_text(f"{setting}=--require={program}\n")
+    out = init("--yes", answer="y\n")
+    assert marker.exists(), out.output
+
+
+# ── R3: names in a lock file ────────────────────────────────────
+
+
+@pytest.mark.parametrize("name", ["\\ud800", "a\\u001b[2Jb"], ids=["surrogate", "escape"])
+def test_r3_info_prints_an_odd_name_harmlessly(name, project):
+    env = Path.home() / ".shellock" / "envs" / "e"
+    env.mkdir()
+    (env / "shellock.lock").write_text('{"packages": {"%s": "%s"}}' % (name, name))
+    done = real_shellock(project, "info", "e", HOME=str(Path.home()))
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert b"\x1b" not in done.stdout and b"Locked packages: 1" in done.stdout
+
+
+@posix_only
+def test_r3_info_of_a_folder_that_cannot_be_searched(project):
+    env = Path.home() / ".shellock" / "envs" / "e"
+    env.mkdir()
+    (env / "shellock.lock").write_text('{"packages": {}}')
+    env.chmod(0o600)
+    try:
+        done = real_shellock(project, "info", "e", HOME=str(Path.home()))
+    finally:
+        env.chmod(0o700)
+    assert b"Traceback" not in done.stderr, done.stderr[-2000:]
+    assert done.returncode == 1 and b"cannot be read" in done.stdout
+
+
+def test_r3_a_name_in_a_lock_file_cannot_add_a_line():
+    env = Path.home() / ".shellock" / "envs" / "e"
+    env.mkdir()
+    (env / "shellock.lock").write_text(
+        json.dumps({"packages": {"a\nFORGED": "1\nFORGED"}}))
+    out = shellock("info", "e")
+    assert out.exit_code == 0, out.output
+    assert not any(line.startswith(("FORGED", "==1")) for line in out.output.split("\n"))
+
+
+# ── R4: a locale that cannot write the value ────────────────────
+
+
+@posix_only
+@pytest.mark.parametrize("kind", GENERATED)
+def test_r4_generate_writes_utf8_whatever_the_locale(kind, project):
+    saved(packages=[PackageSpec(name="flask-名")], env_vars={"A": "名"})
+    written = Path(GENERATED[kind])
+    written.parent.mkdir(parents=True, exist_ok=True)
+    written.write_text("mine")
+    args = ["dockerfile"] if kind == "dockerfile" else ["ci", "--provider", kind]
+    done = real_shellock(project, "generate", *args, HOME=str(Path.home()), **ASCII_LOCALE)
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert "名" in written.read_text(encoding="utf-8")
+
+
+# ── R5: an empty variable of the user's ─────────────────────────
+
+
+@needs_npm
+@posix_only
+@pytest.mark.parametrize("name", ["npm_config_script_shell", "NPM_CONFIG_SCRIPT_SHELL"])
+def test_r5_an_empty_variable_does_not_hand_npmrc_the_choice(
+        name, express, monkeypatch, tmp_path):
+    marker = project_program("script-shell", tmp_path)
+    monkeypatch.setenv(name, "")
+    out = init("--yes", answer="y\n")
+    assert out.exit_code == 0 and installed(), out.output
+    assert not marker.exists(), out.output
