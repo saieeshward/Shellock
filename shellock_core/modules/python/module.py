@@ -498,11 +498,14 @@ class PythonModule(ShellockModule):
                 "newer version, or use the Python version that release supports."
             )
         reason += f" (Shellock runs on {here}; your project's Python may differ.)"
+        manual = ["python --version"]
+        if packages.is_pip_name(name):  # the line is there to be copied and run
+            manual.append(f"python -m pip index versions {name}")
         return {
             "action": "configure",
             "commands": [],
             "reasoning": reason,
-            "manual": ["python --version", f"python -m pip index versions {name}"],
+            "manual": manual,
         }
 
     def _diagnose_version_conflict(self, stderr: str, context: dict[str, Any]) -> dict[str, Any] | None:
