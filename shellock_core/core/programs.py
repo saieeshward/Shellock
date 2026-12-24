@@ -62,7 +62,9 @@ def npm_files(names: tuple[str, ...] = NPM_FILES) -> list[str]:
 def _own_npm_settings(env: dict[str, str]) -> dict[str, str]:
     """Settings that name what npm runs, or where it installs.
 
-    Put in the environment, they beat a project's .npmrc.
+    In the environment they beat the same spelling in a project's .npmrc. They
+    are no barrier: build scripts read other settings, and a second npm reads
+    other spellings. What protects is asking before npm runs at all.
     """
     windows = os.name == "nt"
     settings = {

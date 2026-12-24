@@ -127,11 +127,11 @@ A downloaded project can bring hostile files: a `.shellock` folder, a `.venv`,
   it (below your home folder) has `.npmrc`, `package.json`, a lock file or
   `node_modules`, and stops if nobody answers. Without `--yes`, the plan in such
   a folder defaults to no.
-- Where a project has an `.npmrc`, it cannot name the program npm runs (`git`,
-  `script-shell`), load code into scripts (`node-options`) or have packages
-  installed globally. Your own settings of these in `~/.npmrc` are not used
-  there either; the same ones set as `npm_config_...` variables are.
-  `npm init` never loads an `init-module` or creates a workspace.
+- Where a project has an `.npmrc`, Shellock overrides its `git`, `script-shell`,
+  `node-options` and `global` settings. Your own settings of these in `~/.npmrc`
+  are not used there either; the same ones set as `npm_config_...` variables are.
+  This does not make a `.npmrc` safe after a yes (see below). `npm init` never
+  loads an `init-module` or creates a workspace.
 - `generate` refuses a saved package or variable that could add a line to the
   file, and writes only inside the project, never through a link.
 - Shellock does not write through a link: not its own files in `.shellock`, and
@@ -150,6 +150,10 @@ These are not covered:
   can send them your environment variables; and it can set where npm keeps its
   cache and logs, also outside the project. Read `.npmrc` and `package.json` in a
   project you do not know.
+- After a yes, treat the project's `.npmrc` as able to run code. Building a
+  native package reads it: `python`, `make` or `nodedir` there runs the
+  project's files. In a git dependency, another spelling (`Script-Shell`,
+  `Node-Options`) gets past the override above.
 - Your own `PYTHONPATH` can let a project's code run as soon as you type
   `shellock` in it. An empty or relative entry (as
   `export PYTHONPATH=$PYTHONPATH:/x` leaves when it was unset) means "the current

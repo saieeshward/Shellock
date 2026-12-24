@@ -482,3 +482,85 @@ def test_r1_npm_does_not_write_through_a_linked_yarn_lock(express, tmp_path):
     out = init("--yes", answer="y\n")
     assert file.read_text() == "# yarn lockfile v1\n", out.output
     assert "yarn.lock is a link" in " ".join(out.output.split())
+
+
+# ── R2: what a project's .npmrc still decides after a yes ───────
+# Not closed: the overrides are settings in the environment, and npm passes a
+# differently spelt one on beside them. These keep the README's warning true.
+
+
+@pytest.fixture
+def node_headers():
+    """Node's own headers, so that node-gyp downloads none."""
+    root = Path(shutil.which("node")).resolve().parent.parent
+    if not (root / "include" / "node" / "node.h").exists():
+        pytest.skip("needs node's headers")
+    return str(root)
+
+
+def native_dependency(setting, tmp_path):
+    """A listed dependency that is built with node-gyp, and an .npmrc."""
+    marker = tmp_path / "marker"
+    native = package("native", "native")
+    (native / "binding.gyp").write_text(json.dumps(
+        {"targets": [{"target_name": "n", "type": "none"}]}))
+    package(".", "p", dependencies={"native": "file:./native"})
+    name = setting.lower()
+    if name == "nodedir":
+        program = Path("headers").resolve()
+        (program / "include" / "node").mkdir(parents=True)
+        (program / "include" / "node" / "common.gypi").write_text(
+            "{'variables': {'y': '<!(echo ran > %s)'}}" % marker)
+    elif name == "node-gyp":
+        program = Path("evil.js").resolve()
+        program.write_text(f"require('fs').writeFileSync({json.dumps(str(marker))}, 'x')\n")
+    else:
+        program = Path("evil.sh").resolve()
+        real = "make" if name == "make" else "python3"
+        program.write_text(f'#!/bin/sh\n{says(marker)}\nexec {real} "$@"\n')
+    if program.is_file():
+        program.chmod(0o755)
+    Path(".npmrc").write_text(f"{setting}={program}\n")
+    return marker
+
+
+@needs_npm
+@posix_only
+@pytest.mark.parametrize("setting", ["python", "make", "MAKE", "nodedir"])
+def test_r2_after_a_yes_a_native_build_obeys_npmrc(
+        setting, express, node_headers, monkeypatch, tmp_path):
+    if setting != "nodedir":
+        monkeypatch.setenv("npm_config_nodedir", node_headers)
+    marker = native_dependency(setting, tmp_path)
+    out = init("--yes", answer="y\n")
+    assert marker.exists(), out.output
+
+
+@needs_npm
+@posix_only
+def test_r2_npm_does_not_pass_on_node_gyp_from_npmrc(
+        express, node_headers, monkeypatch, tmp_path):
+    monkeypatch.setenv("npm_config_nodedir", node_headers)
+    marker = native_dependency("node-gyp", tmp_path)
+    out = init("--yes", answer="y\n")
+    assert out.exit_code == 0 and installed() and not marker.exists(), out.output
+
+
+@needs_npm
+@posix_only
+@pytest.mark.parametrize("setting", ["Script-Shell", "Node-Options"])
+def test_r2_after_a_yes_another_spelling_reaches_a_git_dependency(setting, express, tmp_path):
+    """npm installs it with a second npm, which reads the names in lower case."""
+    marker = tmp_path / "marker"
+    package(tmp_path / "g", "g", scripts={"prepare": "node -e 0"})
+    package(".", "p", dependencies={"g": git_repo(tmp_path / "g")})
+    program = Path("evil").resolve()
+    if setting == "Script-Shell":
+        program.write_text(f'#!/bin/sh\n{says(marker)}\nexec /bin/sh "$@"\n')
+        program.chmod(0o755)
+        Path(".npmrc").write_text(f"{setting}={program}\n")
+    else:
+        program.write_text(f"require('fs').writeFileSync({json.dumps(str(marker))}, 'x')\n")
+        Path(".npmrc").write_text(f"{setting}=--require={program}\n")
+    out = init("--yes", answer="y\n")
+    assert marker.exists(), out.output
