@@ -136,9 +136,14 @@ These are not covered:
 
 - Installing packages runs their code. That includes `init` in a Node project,
   which runs `npm install` there, with that project's scripts and `.npmrc`.
-- If `PYTHONPATH` has an empty entry (as `export PYTHONPATH=$PYTHONPATH:/x`
-  leaves when it was unset), Python imports from the current folder, and so can
-  Shellock itself before it starts.
+- Your own `PYTHONPATH` can let a project's code run as soon as you type
+  `shellock` in it. An empty or relative entry (as
+  `export PYTHONPATH=$PYTHONPATH:/x` leaves when it was unset) means "the current
+  folder". Python then takes files there before the installed ones: a
+  `sitecustomize.py`, an `re.py`, or a whole `shellock_core` folder. Shellock
+  cannot prevent this from inside, because they run before or instead of its
+  code. `echo "$PYTHONPATH"` shows whether you have one: look for a colon at the
+  start or end, two in a row, or a path that does not start with `/`.
 
 `rollback` reads its commands from `.shellock/history.json`, so it runs only the
 kinds Shellock stores: removing an environment, `pip uninstall` with such an
