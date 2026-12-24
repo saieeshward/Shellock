@@ -500,3 +500,15 @@ def test_a_rollback_through_a_link_to_itself_is_refused(command, monkeypatch):
     ran = runs(monkeypatch)
     out = shellock("rollback", answer="yes\n")
     assert ran == [] and "will not be run" in out.output, out.exception
+
+
+def test_fix_says_when_rollback_will_not_run_and_how_to_undo(monkeypatch):
+    env = fake_env(Path(".venv").resolve())
+    saved_spec(".venv")
+    runs(monkeypatch)
+    out = shellock("fix", IMPORT_ERROR, answer="y\n")
+    undo = f"{env}/bin/pip uninstall -y opencv-python"
+    assert "'shellock rollback' will not run this for you" in out.output, out.output
+    assert f"To undo it yourself: {undo}" in out.output
+    [action] = registry.get_recent_actions(".", n=1)
+    assert action["rollback_commands"] == [undo]  # still listed by rollback

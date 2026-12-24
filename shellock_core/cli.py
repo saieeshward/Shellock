@@ -824,6 +824,11 @@ def fix(
         fix_rollback_cmds, not_undone = undo_installs(fix_commands, set(installed_before))
         for note in not_undone:
             ui.show_warning(note)
+        if fix_rollback_cmds and not trusted:
+            ui.show_warning("This environment is not in ~/.shellock/envs, so "
+                            "'shellock rollback' will not run this for you.")
+            for command in fix_rollback_cmds:
+                ui.show_info(f"To undo it yourself: {command}")
         if snap and any("upgrade" in note for note in not_undone):
             ui.show_info(f"The versions from before are listed in {snap}")
 
