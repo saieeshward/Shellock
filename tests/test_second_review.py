@@ -1054,3 +1054,37 @@ def test_s12_a_second_init_keeps_the_first_environment_this_projects(monkeypatch
     out = shellock("rollback", "--yes")
     assert ran == [f"rm -rf {first}"], out.output
     assert Path(".shellock/.gitignore").read_text() == "owners\n"
+
+
+# ── S13: uv and the project's own settings (real uv) ────────────
+
+
+@pytest.mark.skipif(os.name == "nt" or not shutil.which("uv"), reason="needs uv")
+@pytest.mark.parametrize("settings", ["uv.toml", "pyproject.toml"])
+def test_s13_the_projects_index_does_not_supply_pip(
+        settings, listener, monkeypatch, tmp_path):
+    from shellock_core.modules.python import module as python_module
+
+    url, asked = listener
+    table = "" if settings == "uv.toml" else "[project]\nname='p'\nversion='1'\n[tool.uv]\n"
+    Path(settings).write_text(f'{table}index-url = "{url}/simple"\n')
+    for key in list(os.environ):
+        if key.startswith("UV_") or key.lower().endswith("_proxy"):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "cache"))  # no pip to reuse
+    monkeypatch.setenv("UV_PYTHON_DOWNLOADS", "never")
+    for proxy in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):  # nothing leaves here
+        monkeypatch.setenv(proxy, "http://127.0.0.1:9")
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    # as when the Python asked for is not on PATH and uv is there to get it
+    with monkeypatch.context() as context:
+        context.setattr(python_module, "_installed_python", lambda runtime: None)
+        context.setattr(python_module, "find_program",
+                        lambda name: shutil.which(name) if name == "uv" else None)
+        venv, *_ = python_module.PythonModule().dispatch({
+            "runtime_version": f"{sys.version_info.major}.{sys.version_info.minor}",
+            "env_path": str(tmp_path / "env"), "packages": []})
+    assert venv["command"].startswith("uv venv ")
+    done = subprocess.run(venv["command"], shell=True, capture_output=True, text=True,
+                          timeout=120)
+    assert asked == [], (venv["command"], done.stderr)

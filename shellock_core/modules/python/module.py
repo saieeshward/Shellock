@@ -299,7 +299,8 @@ class PythonModule(ShellockModule):
                 })
                 venv_cmd = f"PYENV_VERSION={runtime} pyenv exec python -I -m venv {q_env_path}"
             elif find_program("uv"):
-                venv_cmd = f"uv venv --seed --python {runtime} {q_env_path}"
+                # --no-config: a project's uv.toml would choose where pip comes from
+                venv_cmd = f"uv venv --seed --python {runtime} --no-config {q_env_path}"
             else:
                 return []
 
