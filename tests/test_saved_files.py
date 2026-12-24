@@ -553,3 +553,26 @@ def test_a_complete_rollback_says_nothing_about_it(home, monkeypatch):
                         dispatcher.CommandResult(c, 0, "", "", True))
     out = shellock("rollback", answer="yes\n")
     assert "still names it" not in out.output
+
+
+@pytest.mark.parametrize("line,safe", [
+    ("rmdir /s /q {envs}/e", True),
+    ("rmdir /s /q {envs}", False),
+    ("rmdir /s /q {envs}/e/..", False),
+    ('"{envs}/e/Scripts/pip.exe" uninstall -y flask', True),
+    ('"{envs}/e/Scripts/python.exe" -m pip uninstall -y flask', True),
+    ('"{envs}/../e/Scripts/pip.exe" uninstall -y flask', False),
+    ("rmdir /s /q %USERPROFILE%", False),
+    ("rm -rf {envs}/e", False),
+])
+def test_windows_rollback_screening(line, safe, home, monkeypatch):
+    """Simulated: the Windows branches, on this machine's paths. Not run on Windows."""
+    from pathlib import PosixPath
+
+    (envs(home) / "e").mkdir()
+    with monkeypatch.context() as context:
+        context.setattr(rollback, "Path", PosixPath)
+        context.setattr("shellock_core.core.environments.Path", PosixPath)
+        context.setattr(os, "name", "nt")
+        runnable, refused, _ = rollback.screen([line.format(envs=envs(home))])
+    assert (len(runnable), len(refused)) == ((1, 0) if safe else (0, 1)), refused
