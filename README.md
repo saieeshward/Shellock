@@ -70,11 +70,11 @@ package creates an empty environment. Names are recognised from a fixed list, so
 check the plan (`--dry-run`) and add anything it missed.
 
 A patch version such as 3.11.4 is met by an installed `python3.11`, and the plan
-says so (Linux and macOS). If the Python version you ask for is missing, Shellock uses `pyenv` or `uv` when
-one is already installed. Otherwise it says how to get it and runs nothing. It
-does not install pyenv, uv or Node.js, and never pipes a downloaded script into
-a shell. On Windows it uses `python`: without one it runs nothing, and if that is
-another version the plan says so.
+says so (Linux and macOS). If the Python version you ask for is missing,
+Shellock uses `pyenv` or `uv` when one is already installed. Otherwise it says
+how to get it and runs nothing. It does not install pyenv, uv or Node.js, and
+never pipes a downloaded script into a shell. On Windows it uses `python`:
+without one it runs nothing, and if that is another version the plan says so.
 
 ## What `fix` does
 
@@ -100,10 +100,10 @@ post-install hooks, environment variables and the environment path are left out.
 
 For Node, built-in modules, relative paths, aliases and your own files are not
 installed, and only plain registry names are accepted from an AI or a stored fix
-(no `user/repo`, path, URL or archive file). npm names are not checked against the registry, so one that is not on
-Shellock's short list is called unverified and the default is no. An `init` plan
-with unverified AI-suggested names also defaults to no, and `--yes` will not run
-it.
+(no `user/repo`, path, URL or archive file). npm names are not checked against the
+registry, so one that is not on Shellock's short list is called unverified and the
+default is no. An `init` plan with unverified AI-suggested names also defaults to
+no, and `--yes` will not run it.
 
 Commands that need administrator rights are shown, never run. Errors without a
 built-in explanation are reported as not diagnosed.
@@ -153,7 +153,8 @@ shellock/                   # project root (git repo)
 │   ├── test_init.py        # what init installs
 │   ├── test_fix.py         # fix and init from the command line
 │   ├── test_knowledge.py   # error explanations
-│   └── test_screen.py      # checks on AI and stored package names
+│   ├── test_screen.py      # checks on AI and stored package names
+│   └── test_windows.py     # Windows command strings (platform set in the test)
 └── shellock_core/          # package source
     ├── cli.py              # CLI entry point (Typer)
     ├── module_base.py      # ShellockModule ABC — the interface all modules implement
