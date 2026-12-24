@@ -86,9 +86,16 @@ def child_env(env: dict[str, str] | None = None) -> dict[str, str]:
     # the environment variables written in that address into the request
     env["npm_config_update_notifier"] = "false"
     if npm_files((".npmrc",)):
-        # What the user already has in the environment stays
-        set_already = {k.lower().replace("-", "_") for k in env}
-        env.update({k: v for k, v in _own_npm_settings(env).items() if k not in set_already})
+        # What the user already has in the environment stays. An empty value is
+        # not one: npm ignores it, and the project's .npmrc would then decide
+        ours, set_already = _own_npm_settings(env), set()
+        for key in list(env):
+            if (name := key.lower().replace("-", "_")) in ours:
+                if env[key]:
+                    set_already.add(name)
+                else:
+                    del env[key]
+        env.update({k: v for k, v in ours.items() if k not in set_already})
     # An empty entry, as "PYTHONPATH=$PYTHONPATH:/x" leaves, is the current
     # folder: a project's "pip" there would be imported instead of pip
     if "PYTHONPATH" in env:

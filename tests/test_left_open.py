@@ -619,3 +619,18 @@ def test_r4_generate_writes_utf8_whatever_the_locale(kind, project):
     done = real_shellock(project, "generate", *args, HOME=str(Path.home()), **ASCII_LOCALE)
     assert done.returncode == 0, done.stderr[-2000:]
     assert "名" in written.read_text(encoding="utf-8")
+
+
+# ── R5: an empty variable of the user's ─────────────────────────
+
+
+@needs_npm
+@posix_only
+@pytest.mark.parametrize("name", ["npm_config_script_shell", "NPM_CONFIG_SCRIPT_SHELL"])
+def test_r5_an_empty_variable_does_not_hand_npmrc_the_choice(
+        name, express, monkeypatch, tmp_path):
+    marker = project_program("script-shell", tmp_path)
+    monkeypatch.setenv(name, "")
+    out = init("--yes", answer="y\n")
+    assert out.exit_code == 0 and installed(), out.output
+    assert not marker.exists(), out.output
