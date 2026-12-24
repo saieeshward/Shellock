@@ -135,11 +135,12 @@ def test_no_snapshot_runs_a_pip_that_was_not_shown(monkeypatch):
 
     fake_env(Path("tools").resolve())
     saved_spec("tools")
-    runs(monkeypatch)
+    ran = runs(monkeypatch)
     real, started = subprocess.run, []
     monkeypatch.setattr(subprocess, "run",
                         lambda args, *a, **k: started.append(args) or real(args, *a, **k))
     shellock("fix", "Error: Cannot find module 'express'", answer="y\n")
+    assert ran == ["npm install express"]  # the fix was applied
     assert not [a for a in started if "tools" in str(a)]
 
 
