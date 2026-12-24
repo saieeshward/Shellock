@@ -419,3 +419,15 @@ def test_windows_commands_do_not_search_the_project_for_programs(monkeypatch, tm
             context.setattr(os, "name", name)
             dispatcher._run_command("x", ".", {})
     assert given == ["1", None]
+
+
+@pytest.mark.parametrize("word", ["e,..", "e=..", "e,src"])
+def test_windows_rmdir_gets_one_word_even_with_a_separator_in_it(word, monkeypatch):
+    """Simulated: cmd.exe splits an unquoted word at "," and "="."""
+    target = f"C:\\Users\\Jo\\envs\\{word}"
+    with monkeypatch.context() as context:
+        context.setattr(os, "name", "nt")
+        assert dispatcher.quote(target) == f'"{target}"'
+        context.setattr(rollback, "removable", lambda path: path)  # a Windows path
+        [run], refused, _ = rollback.screen([f"rmdir /s /q {target}"])
+    assert run == f'rmdir /s /q "{target}"'

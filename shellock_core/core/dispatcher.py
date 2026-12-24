@@ -32,7 +32,7 @@ ALWAYS_BLOCKED = [r"\b(curl|wget)\b[^\n]*\|\s*(sudo\s+)?(ba|z|da)?sh\b"]
 
 
 # What both cmd.exe and a Windows program take exactly as written
-_WINDOWS_PLAIN = re.compile(r"[\w.:/\\\[\]@+~,=-]+")
+_WINDOWS_PLAIN = re.compile(r"[\w.:/\\\[\]@+~-]+")
 # The first word of a command, where part of it may be quoted and hold spaces
 _PROGRAM = re.compile(r"""(?:"[^"]*"|'[^']*'|[^\s"'])+""")
 
