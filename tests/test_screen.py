@@ -252,3 +252,29 @@ def test_a_near_miss_is_not_a_listed_package(name, monkeypatch, tmp_path):
     on_pypi(monkeypatch)
     fix = packages.screen_fix({"commands": [f"pip install {name}"]}, "python", str(tmp_path))
     assert fix["unverified"] is True
+
+
+@pytest.mark.parametrize("module,command", [
+    ("python", "python3 -m venv venv"),
+    ("python", "python -m venv env"),
+    ("node", "npm ci"),
+    ("node", "yarn install"),
+])
+def test_common_safe_commands_are_kept(module, command, tmp_path):
+    assert packages.screen_fix({"commands": [command]}, module, str(tmp_path))["commands"] == [command]
+    ecosystem = PythonModule() if module == "python" else NodeModule()
+    [checked] = dispatcher.validate_commands(
+        [Command(command=command)], ecosystem.allowed_commands, ecosystem.blocked_patterns)
+    assert checked.impact != Impact.BLOCKED
+
+
+@pytest.mark.parametrize("module,command", [
+    ("python", "python3 -m venv .env"),
+    ("python", "python3 -m venv venv extra"),
+    ("python", "python3 -m venv --clear venv"),
+    ("node", "npm ci --prefix /srv"),
+    ("node", "yarn install x"),
+    ("node", "yarn ci"),
+])
+def test_only_those_exact_forms(module, command, tmp_path):
+    assert packages.screen_fix({"commands": [command]}, module, str(tmp_path))["commands"] == []

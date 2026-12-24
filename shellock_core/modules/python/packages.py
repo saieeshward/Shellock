@@ -372,6 +372,9 @@ _VERBS = {
     "pnpm": {"install", "add", "remove"},
 }
 _MANAGERS = {"python": {"pip"}, "node": {"npm", "yarn", "pnpm"}}
+# Taken only exactly as written here
+_EXACT_NODE = (["npm", "init", "-y"], ["npm", "ci"], ["yarn", "install"])
+_VENV_FOLDERS = {".venv", "venv", "env"}
 
 
 def _canonical(name: str) -> str:
@@ -445,7 +448,8 @@ def _screen_command(
     The last item lists the packages it installs that are not on a known list.
 
     Anything that is not one of the shapes below is refused: making ./.venv,
-    ``npm init -y``, and a package manager installing or removing packages.
+    ./venv or ./env, ``npm init -y``, ``npm ci``, ``yarn install``, and a package
+    manager installing or removing packages.
     """
     refused = f"Left out '{command}'."
     if _SHELL_CHARS.search(command):
@@ -456,13 +460,13 @@ def _screen_command(
         return None, refused, []
 
     if module == "python" and words and _PYTHON.fullmatch(words[0]):
-        if words[1:] == ["-m", "venv", ".venv"]:
+        if len(words) == 4 and words[1:3] == ["-m", "venv"] and words[3] in _VENV_FOLDERS:
             return join(words), "", []
         if words[1:3] == ["-m", "pip"]:
             words = ["pip", *words[3:]]
     if module == "python" and words and words[0] == "pip3":
         words[0] = "pip"  # only "pip" is turned into the environment's own
-    if module == "node" and words == ["npm", "init", "-y"]:
+    if module == "node" and words in _EXACT_NODE:
         return join(words), "", []
     if (len(words) < 2 or words[0] not in _MANAGERS.get(module, ())
             or words[1] not in _VERBS[words[0]]):

@@ -94,8 +94,8 @@ For a missing Python module:
 
 The same checks apply to package names suggested by an AI model or replayed from
 an earlier fix. A command from either source is kept only if it installs or
-removes packages (`pip`, `npm`, `yarn`, `pnpm`), is `npm init -y`, or makes
-`./.venv`; anything else is left out and said so. From an AI-written `init` plan,
+removes packages (`pip`, `npm`, `yarn`, `pnpm`), is exactly `npm init -y`,
+`npm ci` or `yarn install`, or makes `./.venv`, `./venv` or `./env`; anything else is left out and said so. From an AI-written `init` plan,
 post-install hooks, environment variables and the environment path are left out.
 
 For Node, built-in modules, relative paths, aliases and your own files are not
