@@ -122,7 +122,7 @@ def test_yes_still_runs_it(monkeypatch):
     saved_spec("tools")
     ran = runs(monkeypatch)
     out = shellock("fix", IMPORT_ERROR, answer="y\n")
-    assert ran == ["tools/bin/pip install opencv-python"], out.output
+    assert ran == [f"{Path.cwd()}/tools/bin/pip install opencv-python"], out.output
 
 
 def test_no_snapshot_runs_a_pip_that_was_not_shown(monkeypatch):
@@ -154,7 +154,7 @@ def test_enter_means_yes_in_a_venv_shellock_made_for_the_project(home, monkeypat
     assert ran == ["python3 -m venv .venv"]
     saved_spec(".venv")
     out = shellock("fix", IMPORT_ERROR, answer="\n")
-    assert ran[-1] == ".venv/bin/pip install opencv-python", out.output
+    assert ran[-1] == f"{Path.cwd()}/.venv/bin/pip install opencv-python", out.output
 
 
 def test_a_venv_that_was_already_there_is_not_recorded(home, monkeypatch):

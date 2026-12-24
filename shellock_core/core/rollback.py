@@ -13,7 +13,7 @@ import shlex
 from pathlib import Path
 
 from shellock_core.core.dispatcher import join
-from shellock_core.core.environments import is_trusted, removable
+from shellock_core.core.environments import is_trusted, real_env, removable
 from shellock_core.modules.python import packages
 
 
@@ -28,19 +28,21 @@ def _words(command: str) -> list[str]:
     return [w.replace('"', "") for w in words] if command.count('"') % 2 == 0 else []
 
 
-def _pip_arguments(words: list[str]) -> list[str] | None:
-    """What follows "pip" when the command runs a trusted environment's pip."""
+def _pip_call(words: list[str]) -> tuple[list[str], list[str]] | None:
+    """A trusted environment's pip as it is to be run, and what follows it."""
     if not words:
         return None
     program = Path(words[0])
-    rest = words[1:]
+    rest, module = words[1:], []
     if program.name in ("python", "python.exe") and rest[:2] == ["-m", "pip"]:
-        rest = rest[2:]
+        rest, module = rest[2:], ["-m", "pip"]
     elif program.name not in ("pip", "pip.exe"):
         return None
-    if program.parent.name not in ("bin", "Scripts") or not is_trusted(program.parent.parent):
+    # The folder is resolved, not the file: a venv's python is a link out of it
+    folder = Path(real_env(program.parent))
+    if folder.name not in ("bin", "Scripts") or not is_trusted(folder.parent):
         return None
-    return rest
+    return [str(folder / program.name), *module], rest
 
 
 def _plain_requirement(word: str) -> bool:
@@ -118,11 +120,12 @@ def _screen(command: str) -> tuple[str | None, str, str]:
             return join(words), "", ""
         return None, unknown, ""
 
-    arguments = _pip_arguments(words)
-    if arguments is None:
+    call = _pip_call(words)
+    if call is None:
         why = ("it does not use the pip of an environment Shellock made on this "
                "computer." if "pip" in command else unknown)
         return None, why, ""
+    program, arguments = call
     names = arguments[2:]
     if arguments[:2] != ["uninstall", "-y"]:
         return None, unknown, ""
@@ -136,7 +139,7 @@ def _screen(command: str) -> tuple[str | None, str, str]:
     if not kept:
         return None, "it would remove pip itself.", ""
     note = "" if kept == names else "pip itself is kept."
-    return join([*words[:len(words) - len(names)], *kept]), "", note
+    return join([*program, "uninstall", "-y", *kept]), "", note
 
 
 def screen(commands: list[str]) -> tuple[list[str], list[tuple[str, str]], list[str]]:

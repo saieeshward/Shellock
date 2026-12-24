@@ -26,6 +26,15 @@ def env_entry(name: str) -> Path | None:
     return envs_dir() / name
 
 
+def real_env(path: str | Path) -> str:
+    """*path* made absolute, links and ".." followed.
+
+    What is checked must be what runs. A relative word such as
+    "PATH=.:/../x" reads as a folder to Python and as an assignment to a shell.
+    """
+    return str(Path(path).resolve())
+
+
 def removable(path: str) -> Path | None:
     """*path* if it is one environment in Shellock's folder, else None.
 

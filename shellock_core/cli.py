@@ -594,7 +594,8 @@ def _env_commands(commands: list[str], spec: "EnvSpec | None", module_name: str)
         return None
     if spec.module != "python" or not spec.env_path:
         return None
-    pip = _env_pip(spec.env_path)
+    # Absolute: the shell must not read a saved path as anything but a path
+    pip = _env_pip(str(Path(spec.env_path).resolve()))
     # A path with control characters could not be shown as it is
     if not pip.exists() or not str(pip).isprintable():
         return None
@@ -625,7 +626,7 @@ def fix(
 ) -> None:
     """Diagnose and fix environment errors using the adaptive loop."""
     from shellock_core.core import adaptive, context, dispatcher, registry, ui
-    from shellock_core.core.environments import is_trusted, record_created
+    from shellock_core.core.environments import is_trusted, real_env, record_created
     from shellock_core.core.llm import LLMClient
     from shellock_core.core.module_loader import get_module
     from shellock_core.core.rollback import undo_installs
@@ -645,6 +646,8 @@ def fix(
     # Diagnosing needs no environment; running a fix does
     spec = registry.load_spec(cwd)
     if spec is not None:
+        if spec.env_path:  # it is a saved file's word: check and run one path
+            spec.env_path = real_env(spec.env_path)
         _check_onboarding()
     config = registry.load_config()
 
@@ -1299,7 +1302,7 @@ def info(
 ) -> None:
     """Show detailed info about an environment."""
     from shellock_core.core import registry, ui
-    from shellock_core.core.environments import is_trusted
+    from shellock_core.core.environments import is_trusted, real_env
 
     if env_name:
         env_path = Path.home() / ".shellock" / "envs" / env_name
@@ -1307,7 +1310,7 @@ def info(
         cwd = os.getcwd()
         spec = registry.load_spec(cwd)
         if spec and spec.env_path:
-            env_path = Path(spec.env_path)
+            env_path = Path(real_env(spec.env_path))
             env_name = spec.env_id
         else:
             ui.show_error("No environment found. Provide a name or run from a Shellock project.")
