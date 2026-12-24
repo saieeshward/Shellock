@@ -519,8 +519,12 @@ def init(
 
 # ── fix ─────────────────────────────────────────────────────────
 
+# npm's own report can hold a Python traceback (node-gyp runs Python)
+_NPM_REPORT = re.compile(r"\b(?:npm|gyp) (?:ERR!|error\b)")
+# Only Python prints these, whatever words the rest of the message has
+_SURELY_PYTHON = re.compile(r"Traceback \(most recent|ImportError")
 _NODE_ERROR = re.compile(
-    r"\bnpm\b|node_modules|\bNode(\.js)?\b|Cannot find (module|package)|\bERR_[A-Z_]+"
+    r"\bnpm\b|node_modules|\bNode\.js\b|Cannot find (module|package)|\bERR_[A-Z_]+"
     r"|EADDRINUSE|\bgyp\b|import statement outside a module|digital envelope|ERESOLVE"
     r"|\.[mc]?[jt]sx?:\d+"
 )
@@ -533,6 +537,10 @@ _PYTHON_ERROR = re.compile(
 def _module_for_error(error_text: str, cwd: str, default: str | None) -> str:
     """Pick the module from the error itself, then from the project."""
     if "No module named" in error_text:
+        return "python"
+    if _NPM_REPORT.search(error_text):
+        return "node"
+    if _SURELY_PYTHON.search(error_text):
         return "python"
     if _NODE_ERROR.search(error_text):
         return "node"

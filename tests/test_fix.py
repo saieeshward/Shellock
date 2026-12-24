@@ -3,7 +3,7 @@
 import pytest
 from typer.testing import CliRunner
 
-from shellock_core.cli import _env_commands, app
+from shellock_core.cli import _env_commands, _module_for_error, app
 from shellock_core.core import dispatcher, registry
 from shellock_core.core.schemas import EnvSpec, LLMTier
 
@@ -257,3 +257,23 @@ def test_init_takes_no_commands_paths_or_variables_from_the_ai(monkeypatch):
     assert "touch" not in out.output and "zorgle" not in out.output
     assert "e.example" not in out.output
     assert "post-install hooks, environment variables, environment path" in out.output
+
+
+@pytest.mark.parametrize("error,module", [
+    ("ImportError: cannot import name 'Node' from 'anytree'", "python"),
+    ("Traceback (most recent call last):\n  File 'a.py'\nWebDriverException: unknown error: "
+     "net::ERR_CONNECTION_REFUSED", "python"),
+    ("ImportError: Node.js is needed by this extension: ERR_NO_NODE", "python"),
+    ("AttributeError: Node object has no attribute 'children'", "python"),
+    ("gyp ERR! stack Traceback (most recent call last):\nnpm ERR! gyp failed", "node"),
+    ("Error [ERR_REQUIRE_ESM]: require() of ES Module not supported", "node"),
+    ("This version of Node.js requires a newer npm", "node"),
+    ("Error: Cannot find module 'Node'", "node"),
+])
+def test_the_module_is_picked_from_the_error(error, module, tmp_path):
+    assert _module_for_error(error, str(tmp_path), None) == module
+
+
+def test_a_python_error_naming_node_is_diagnosed_as_python():
+    out = fix("ImportError: cannot import name 'Node' from 'anytree'")
+    assert "'anytree' is installed but has no 'Node'" in out.output, out.output
