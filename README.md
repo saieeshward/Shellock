@@ -69,7 +69,8 @@ ideas are listed as "Optional, not installed". A description that names no
 package creates an empty environment. Names are recognised from a fixed list, so
 check the plan (`--dry-run`) and add anything it missed.
 
-If the Python version you ask for is missing, Shellock uses `pyenv` or `uv` when
+A patch version such as 3.11.4 is met by an installed `python3.11`, and the plan
+says so. If the Python version you ask for is missing, Shellock uses `pyenv` or `uv` when
 one is already installed. Otherwise it says how to get it and runs nothing. It
 does not install pyenv, uv or Node.js, and never pipes a downloaded script into
 a shell.

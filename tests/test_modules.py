@@ -3,6 +3,8 @@
 import tempfile
 from pathlib import Path
 
+import pytest
+
 from shellock_core.modules.python.module import PythonModule
 from shellock_core.modules.node.module import NodeModule
 
@@ -179,3 +181,23 @@ class TestModuleInterface:
             assert callable(getattr(mod, "dispatch"))
             assert callable(getattr(mod, "diagnose"))
             assert callable(getattr(mod, "handle_error"))
+
+
+@pytest.mark.parametrize("runtime", ["3.11.4", "3.11"])
+def test_a_patch_version_is_met_by_the_installed_minor_version(runtime, monkeypatch):
+    monkeypatch.setattr("os.name", "posix")
+    monkeypatch.setattr("shutil.which", lambda n: "/usr/bin/" + n if n == "python3.11" else None)
+    spec = {"runtime_version": runtime, "packages": [], "env_path": "/tmp/e"}
+    python = PythonModule()
+    warnings = python.validate_spec(spec)
+    assert not [w for w in warnings if w["level"] == "error"], warnings
+    [venv] = python.dispatch(spec)
+    assert venv["command"] == "python3.11 -m venv /tmp/e"
+    assert ("using python3.11" in str(warnings)) is (runtime == "3.11.4")
+
+
+def test_the_install_hint_names_a_real_system_package(monkeypatch):
+    monkeypatch.setattr("shutil.which", lambda n: None)
+    text = str(PythonModule().validate_spec({"runtime_version": "3.11.4", "packages": []}))
+    assert "Python 3.11.4 is not installed" in text
+    assert "apt install python3.11 python3.11-venv" in text

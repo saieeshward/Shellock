@@ -237,7 +237,13 @@ class PythonModule(ShellockModule):
 
         # Check if the requested Python version can be had
         runtime = _clean_runtime(spec.get("runtime_version"))
-        if runtime and os.name != "nt" and not shutil.which(f"python{runtime}"):
+        found = _installed_python(runtime) if runtime and os.name != "nt" else None
+        if found and found != f"python{runtime}":
+            warnings.append({
+                "level": "caution",
+                "message": f"'python{runtime}' not found; using {found}.",
+            })
+        if runtime and os.name != "nt" and not found:
             if shutil.which("pyenv"):
                 warnings.append({
                     "level": "caution",
@@ -265,7 +271,8 @@ class PythonModule(ShellockModule):
         venv = Path(env_path)
 
         # Cross-platform python command and paths
-        python_cmd = "python" if is_windows else (f"python{runtime}" if runtime else "python3")
+        found = _installed_python(runtime) if runtime and not is_windows else None
+        python_cmd = "python" if is_windows else (found or "python3")
         pip_path = str(venv / ("Scripts" if is_windows else "bin") / "pip")
         q_env_path = quote(env_path)
         q_pip_path = quote(pip_path)
@@ -276,7 +283,7 @@ class PythonModule(ShellockModule):
 
         # The requested Python is missing: use pyenv or uv if the user has one.
         # Otherwise propose nothing; validate_spec says how to get it.
-        if not is_windows and runtime and not shutil.which(python_cmd):
+        if not is_windows and runtime and not found:
             if shutil.which("pyenv"):
                 commands.append({
                     "command": f"pyenv install {runtime} --skip-existing",
@@ -587,6 +594,18 @@ def _clean_runtime(runtime: Any) -> str | None:
     return text if re.fullmatch(r"\d+(\.\d+){0,2}", text) else None
 
 
+def _minor(runtime: str) -> str:
+    return ".".join(runtime.split(".")[:2])
+
+
+def _installed_python(runtime: str) -> str | None:
+    """The command for this version: the exact name, else major.minor."""
+    for name in (f"python{runtime}", f"python{_minor(runtime)}"):
+        if shutil.which(name):
+            return name
+    return None
+
+
 def missing_python_help(runtime: str) -> str:
     """Say what is missing and how to get it; the user does the installing."""
     return (
@@ -594,5 +613,5 @@ def missing_python_help(runtime: str) -> str:
         "so nothing will be run. Get it in one of these ways, then run init again:\n"
         "    uv:     https://docs.astral.sh/uv/getting-started/installation/\n"
         "    pyenv:  https://github.com/pyenv/pyenv#installation\n"
-        f"    system: your package manager (Debian/Ubuntu: sudo apt install python{runtime} python{runtime}-venv)"
+        f"    system: your package manager (Debian/Ubuntu: sudo apt install python{_minor(runtime)} python{_minor(runtime)}-venv)"
     )
