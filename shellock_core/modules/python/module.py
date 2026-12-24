@@ -522,6 +522,10 @@ class PythonModule(ShellockModule):
                     continue
                 if not (conflict_pkg.lower() in installed
                         or packages.is_known(conflict_pkg, "python")):
+                    conflict_pkg, _ = packages.check_name(
+                        conflict_pkg, context.get("project_path") or ".")
+                    if conflict_pkg is None:
+                        continue  # PyPI cannot vouch for it
                     unverified.append(conflict_pkg)
                 fix_commands.append(f"pip install --upgrade {conflict_pkg}")
                 reasoning_parts.append(

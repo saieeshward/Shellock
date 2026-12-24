@@ -1,6 +1,7 @@
 """Package names from the AI or from stored fixes pass the same checks."""
 
 import shlex
+from datetime import datetime, timezone
 
 import pytest
 
@@ -161,7 +162,24 @@ def test_version_conflict_takes_only_package_names_from_the_error(package):
     assert not (conflict(package) or {}).get("commands")
 
 
-def test_version_conflict_with_an_unlisted_name_is_unverified():
+def on_pypi(monkeypatch, age="2015-01-01T00:00:00Z", found=True):
+    """PyPI answers: nothing by that name, or a well-filled record first seen at *age*."""
+    record = {"info": {"home_page": "https://x.example"},
+              "releases": {f"1.{i}": [{"upload_time_iso_8601": age}] for i in range(9)}}
+    monkeypatch.setattr(packages, "fetch_pypi", lambda name: record if found else None)
+
+
+@pytest.mark.parametrize("answer", ["absent", "days old", "offline"])
+def test_version_conflict_proposes_nothing_pypi_cannot_vouch_for(answer, monkeypatch):
+    if answer == "absent":
+        on_pypi(monkeypatch, found=False)
+    elif answer == "days old":
+        on_pypi(monkeypatch, age=datetime.now(timezone.utc).isoformat())
+    assert not (conflict("zorgle") or {}).get("commands")
+
+
+def test_version_conflict_with_an_unlisted_name_is_unverified(monkeypatch):
+    on_pypi(monkeypatch)
     assert conflict("zorgle")["unverified"] is True
     assert conflict("zorgle")["commands"] == ["pip install --upgrade zorgle"]
     assert not conflict("numpy").get("unverified")
