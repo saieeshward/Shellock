@@ -1308,8 +1308,9 @@ def info(
     else:
         cwd = os.getcwd()
         spec = registry.load_spec(cwd)
-        if spec and spec.env_path:
-            env_path = Path(real_env(spec.env_path))
+        real = real_env(spec.env_path) if spec and spec.env_path else None
+        if real:
+            env_path = Path(real)
             env_name = spec.env_id
         else:
             ui.show_error("No environment found. Provide a name or run from a Shellock project.")

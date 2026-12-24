@@ -42,7 +42,10 @@ def _pip_call(words: list[str]) -> tuple[list[str], list[str]] | None:
     elif program.name not in ("pip", "pip.exe"):
         return None
     # The folder is resolved, not the file: a venv's python is a link out of it
-    folder = Path(real_env(program.parent))
+    real = real_env(program.parent)
+    if real is None:
+        return None
+    folder = Path(real)
     if folder.name not in ("bin", "Scripts") or not is_trusted(folder.parent):
         return None
     return [str(folder / program.name), *module], rest

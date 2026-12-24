@@ -480,3 +480,23 @@ def test_yes_removes_the_environment_init_made_here(home, monkeypatch):
     out = shellock("rollback", "--yes")
     assert out.exit_code == 0, out.output
     assert ran[-1] == f"rm -rf {envs(home) / 'e'}"
+
+
+@pytest.mark.parametrize("bad", ["a\x00b", "loop/x"])
+def test_a_saved_path_that_cannot_be_followed_does_not_crash(bad, monkeypatch):
+    Path("loop").symlink_to("loop")
+    saved_spec(bad)
+    ran = runs(monkeypatch)
+    out = shellock("fix", IMPORT_ERROR, answer="y\n")
+    assert out.exit_code == 0 and ran == [], out.output or out.exception
+    out = shellock("info")
+    assert out.exit_code == 1 and isinstance(out.exception, SystemExit), out.exception
+
+
+@pytest.mark.parametrize("command", ["rm -rf {cwd}/loop/x", "{cwd}/loop/bin/pip uninstall -y flask"])
+def test_a_rollback_through_a_link_to_itself_is_refused(command, monkeypatch):
+    Path("loop").symlink_to("loop")
+    saved_rollback(command.format(cwd=Path.cwd()))
+    ran = runs(monkeypatch)
+    out = shellock("rollback", answer="yes\n")
+    assert ran == [] and "will not be run" in out.output, out.exception

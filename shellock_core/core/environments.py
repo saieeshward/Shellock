@@ -23,13 +23,17 @@ def env_entry(name: str) -> Path | None:
     return envs_dir() / name
 
 
-def real_env(path: str | Path) -> str:
+def real_env(path: str | Path) -> str | None:
     """*path* made absolute, links and ".." followed.
 
     What is checked must be what runs. A relative word such as
     "PATH=.:/../x" reads as a folder to Python and as an assignment to a shell.
+    None for a path that cannot be followed: a NUL in it, or a link to itself.
     """
-    return str(Path(path).resolve())
+    try:
+        return str(Path(path).resolve())
+    except (OSError, ValueError, RuntimeError):
+        return None
 
 
 def removable(path: str) -> Path | None:
@@ -41,15 +45,16 @@ def removable(path: str) -> Path | None:
     entry = Path(path)
     if not entry.is_absolute() or ".." in entry.parts or set("*?") & set(entry.name):
         return None
-    folder = _real(envs_dir())
-    if _real(entry.parent) != folder or _real(entry).parent != folder:
+    folder, parent, real = _real(envs_dir()), _real(entry.parent), _real(entry)
+    if folder is None or real is None or parent != folder or real.parent != folder:
         return None
     return entry
 
 
-def _real(path: str | Path) -> Path:
+def _real(path: str | Path) -> Path | None:
     """Where *path* leads, links and ".." followed, comparable as text."""
-    return Path(os.path.normcase(Path(path).resolve()))
+    real = real_env(path)
+    return None if real is None else Path(os.path.normcase(real))
 
 
 def is_trusted(env_path: str | Path) -> bool:
@@ -59,7 +64,8 @@ def is_trusted(env_path: str | Path) -> bool:
     files at any path inside itself, even where Shellock once made a venv. So
     only Shellock's environments folder, outside every project, is trusted.
     """
-    return _real(env_path).parent == _real(envs_dir())
+    real = _real(env_path)
+    return real is not None and real.parent == _real(envs_dir())
 
 
 # Which project an environment was made for. Kept inside the environment, where
