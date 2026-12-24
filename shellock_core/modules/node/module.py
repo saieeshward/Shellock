@@ -19,12 +19,12 @@ from typing import Any
 
 from shellock_core.module_base import ShellockModule
 from shellock_core.modules.python.packages import (
-    _NPM_NAME,
     COMMON_LOCAL_NAMES,
     NODE_BUILTINS,
     NPM_WORDS,
     is_known,
     is_local,
+    is_npm_name,
     unverified_note,
 )
 
@@ -372,7 +372,7 @@ class NodeModule(ShellockModule):
             or package.lower() in COMMON_LOCAL_NAMES
             or is_local(package, context.get("project_path") or ".")
         )
-        if own or not _NPM_NAME.match(package):
+        if own or not is_npm_name(package):
             return {**advice, "reasoning": (
                 f"'{name}' looks like one of your own files or a path alias, so nothing "
                 "is installed. Check the path; a file of your own is imported with "

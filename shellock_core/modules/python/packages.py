@@ -327,6 +327,10 @@ _SHELL_CHARS = re.compile(r"[;&|`$\n\\]")
 _REQUIREMENT = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(\[[\w,.-]*\])?((?:[<>=!~]=?[\w.*+!,<>=~-]*)?)$")
 _HARMLESS_FLAGS = {"-U", "--upgrade", "--legacy-peer-deps", "-D", "--save-dev", "-y"}
 _NPM_NAME = re.compile(r"^(@[a-z0-9~-][a-z0-9._~-]*/)?[a-z0-9~-][a-z0-9._~-]*$", re.IGNORECASE)
+# A version or tag, never a path, URL or "user/repo"
+_NPM_VERSION = re.compile(r"[\w.^~*<>=+-]*")
+# npm and pip read these as a file to install, not as a registry name
+_ARCHIVES = (".tgz", ".tar", ".tar.gz", ".tar.bz2", ".tar.xz", ".zip", ".whl")
 _PYTHON = re.compile(r"python(3(\.\d+)?)?")
 # The only package commands taken from someone else: these verbs, then names
 _VERBS = {
@@ -368,6 +372,24 @@ def check_name(name: str, project_path: str) -> tuple[str | None, str]:
     return (name, "") if status == "ok" else (None, note)
 
 
+def is_npm_name(name: str) -> bool:
+    """A plain registry name: not a path, a file or a "user/repo" shorthand."""
+    return bool(_NPM_NAME.fullmatch(name)) and not (
+        name.startswith(("-", "~")) or name.lower().endswith(_ARCHIVES))
+
+
+def check_npm(word: str, project_path: str) -> tuple[str | None, str]:
+    """A suggested ``name`` or ``name@version``: the word to use or None, and why not."""
+    name, at, version = word[1:].partition("@")
+    name = word[:1] + name
+    if name in NODE_BUILTINS or name.lower() in COMMON_LOCAL_NAMES or is_local(name, project_path):
+        return None, f"'{name}' is not a package to install."
+    if (not is_npm_name(name) or not _NPM_VERSION.fullmatch(version)
+            or version.lower().endswith(_ARCHIVES)):
+        return None, f"'{word}' is not a plain npm package name."
+    return name + at + version, ""
+
+
 def _screen_command(
     command: str, module: str, project_path: str
 ) -> tuple[str | None, str, list[str]]:
@@ -407,18 +429,16 @@ def _screen_command(
             continue
         named += 1
         if removing:
-            if not (_NPM_NAME if module == "node" else _VALID_NAME).fullmatch(word):
+            if not (is_npm_name(word) if module == "node" else _VALID_NAME.fullmatch(word)):
                 return None, refused, []
             checked.append(word)
         elif module == "node":
-            name = word.rsplit("@", 1)[0] if "@" in word[1:] else word
-            if name in NODE_BUILTINS or name.lower() in COMMON_LOCAL_NAMES or is_local(name, project_path):
-                return None, f"{refused} '{name}' is not a package to install.", []
-            if word.startswith("-") or "://" in word or ":" in word:
-                return None, refused, []
-            checked.append(word)
-            if not is_known(name, module):
-                unverified.append(name)
+            checked_word, why = check_npm(word, project_path)
+            if checked_word is None:
+                return None, f"{refused} {why}", []
+            checked.append(checked_word)
+            if not is_known(word, module):
+                unverified.append(re.sub(r"(?<!^)@.*", "", word))
         else:
             requirement = _REQUIREMENT.match(word)
             if not requirement:

@@ -96,7 +96,8 @@ removes packages (`pip`, `npm`, `yarn`, `pnpm`), is `npm init -y`, or makes
 `./.venv`; anything else is left out and said so.
 
 For Node, built-in modules, relative paths, aliases and your own files are not
-installed. npm names are not checked against the registry, so one that is not on
+installed, and only plain registry names are accepted from an AI or a stored fix
+(no `user/repo`, path, URL or archive file). npm names are not checked against the registry, so one that is not on
 Shellock's short list is called unverified and the default is no. An `init` plan
 with unverified AI-suggested names also defaults to no, and `--yes` will not run
 it.

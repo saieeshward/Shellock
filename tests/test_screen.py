@@ -99,3 +99,24 @@ def test_pyenv_prefix_allows_only_making_a_venv(monkeypatch):
     for env_path in ("/srv/envs/e", "/srv/my envs/e"):
         commands = python.dispatch({"runtime_version": "3.11", "env_path": env_path})
         assert [impact(c["command"]) != Impact.BLOCKED for c in commands] == [True, True]
+
+
+@pytest.mark.parametrize("word", [
+    "attacker/repo", "../x.tgz", "x.tgz", "x.tar.gz", "~/pkg", "/srv/pkg", ".", "..",
+    "express@attacker/repo", "express@../x", "express@x.tgz", "express@file:x",
+    "@scope/name/extra", "git+ssh://e.example/x",
+])
+def test_npm_takes_only_plain_registry_names(word, tmp_path):
+    for command in (f"npm install {word}", f"yarn add {word}"):
+        fix = packages.screen_fix({"commands": [command]}, "node", str(tmp_path))
+        assert fix["commands"] == [], command
+
+
+@pytest.mark.parametrize("word", [
+    "express", "express@4.18.2", "express@^4.0.0", "lodash@latest",
+    "@types/node", "@nestjs/core@~10.1", "socket.io", "react-dom@18.x",
+])
+def test_npm_registry_names_and_versions_are_kept(word, tmp_path):
+    fix = packages.screen_fix({"commands": [f"npm install {word}"]}, "node", str(tmp_path))
+    assert len(fix["commands"]) == 1
+    assert word in fix["commands"][0]
