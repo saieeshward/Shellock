@@ -346,3 +346,40 @@ def test_an_npm_name_in_another_case_is_unverified(monkeypatch, tmp_path):
     assert "npm install React" in out.output
     assert "not on Shellock's list" in out.output, out.output
     assert ran == []
+
+
+def plan(monkeypatch, packages, *options, answers=""):
+    ai_writes(monkeypatch, packages=packages)
+    return CliRunner().invoke(app, ["init", "web thing", "--name", "e", *options], input=answers)
+
+
+def test_spaces_in_a_version_range_do_not_lose_the_package(monkeypatch):
+    out = plan(monkeypatch, [{"name": "flask", "version": ">= 2.0, < 4"},
+                             {"name": "requests >= 2, < 3"}], "--dry-run")
+    assert planned_commands(out.output)[1].endswith(
+        "/bin/pip install 'flask>=2.0,<4' 'requests>=2,<3'"), out.output
+    assert "Left out" not in out.output
+
+
+LOSES_ONE = [{"name": "flask"}, {"name": "sys"}]
+
+
+def test_a_plan_that_lost_a_package_defaults_to_no(monkeypatch):
+    out = plan(monkeypatch, LOSES_ONE, answers="\n")
+    assert "Left out 'sys'" in out.output
+    assert "default no" in out.output
+    assert "Cancelled." in out.output  # and never_run did not fire
+
+
+def test_yes_does_not_build_a_plan_that_lost_a_package(monkeypatch):
+    out = plan(monkeypatch, LOSES_ONE, "--yes")
+    assert out.exit_code == 1 and isinstance(out.exception, SystemExit), out.output
+    assert "Nothing was run" in out.output
+
+
+def test_what_was_left_out_is_still_said_after_edit(monkeypatch):
+    # edit, keep name, runtime and packages, then press Enter at the new plan
+    out = plan(monkeypatch, LOSES_ONE, answers="edit\n\n\n\n\n")
+    after = out.output.split("Edit environment")[1]
+    assert "Left out 'sys'" in after, out.output
+    assert "default no" in after and "Cancelled." in after

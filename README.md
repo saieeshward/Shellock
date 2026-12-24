@@ -102,8 +102,8 @@ For Node, built-in modules, relative paths, aliases and your own files are not
 installed, and only plain registry names are accepted from an AI or a stored fix
 (no `user/repo`, path, URL or archive file). npm names are not checked against the
 registry, so one that is not on Shellock's short list is called unverified and the
-default is no. An `init` plan with unverified AI-suggested names also defaults to
-no, and `--yes` will not run it.
+default is no. An `init` plan with unverified AI-suggested names, or one that had
+to leave a package out, also defaults to no, and `--yes` will not run it.
 
 Commands that need administrator rights are shown, never run. Errors without a
 built-in explanation are reported as not diagnosed.

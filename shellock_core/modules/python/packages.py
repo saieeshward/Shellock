@@ -522,6 +522,11 @@ def screen_fix(fix: dict[str, Any], module: str, project_path: str) -> dict[str,
     return screened
 
 
+def _close_up(requirement: str) -> str:
+    """'>= 2.0, < 4' is a valid range: drop the spaces around its signs."""
+    return re.sub(r"\s*([,<>=!~])\s*", r"\1", requirement).strip()
+
+
 def screen_packages(
     specs: list[Any], project_path: str, module: str = "python"
 ) -> tuple[list[dict[str, Any]], list[str]]:
@@ -541,7 +546,9 @@ def screen_packages(
             item.update(name=checked[:1] + name, version=version or None, extras=[])
             kept.append(item)
             continue
-        requirement = _REQUIREMENT.fullmatch(str(item.get("name", "")).strip())
+        if item.get("version"):
+            item["version"] = _close_up(str(item["version"]))
+        requirement = _REQUIREMENT.fullmatch(_close_up(str(item.get("name", ""))))
         plain = (requirement
                  and _VERSION.fullmatch(str(item.get("version") or ""))
                  and all(_EXTRA.fullmatch(str(e)) for e in item.get("extras") or []))

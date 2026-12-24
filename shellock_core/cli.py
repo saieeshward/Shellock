@@ -272,6 +272,7 @@ def init(
 
     # Package names written by the AI pass the same checks as the ones in fix
     screened_notes: list[str] = []
+    left_out = False  # a package the AI asked for is not in the plan
     if llm_wrote_spec:
         # From the AI only package names are acted on: hooks are commands, and a
         # variable or a path can change what a command does
@@ -281,6 +282,7 @@ def init(
                    if spec_dict.pop(key, None)]
         spec_dict["packages"], screened_notes = screen_packages(
             spec_dict.get("packages", []), cwd, active_module.name)
+        left_out = bool(screened_notes)
         if dropped:
             screened_notes.append(f"Left out from the AI's answer: {', '.join(dropped)}.")
 
@@ -323,7 +325,7 @@ def init(
         ui.show_error(f"Invalid spec: {e}")
         raise typer.Exit(1)
 
-    # Names only the AI vouches for: the plan then defaults to no
+    # Names only the AI vouches for, or a package lost: the plan then defaults to no
     ai_names = [p.name for p in spec.packages] if llm_wrote_spec else []
     unverified = [n for n in ai_names if not is_known(n, active_module.name)]
 
@@ -404,17 +406,17 @@ def init(
         if dry_run:
             ui.show_info("Dry run — no changes made.")
             return
-        if unverified:
+        if unverified or left_out:
             ui.show_error(
-                "Nothing was run: --yes does not approve unverified packages. "
-                "Run init without --yes to decide."
+                "Nothing was run: --yes does not approve a plan with unverified or "
+                "left-out packages. Run init without --yes to decide."
             )
             raise typer.Exit(1)
         approved = True
     else:
         while True:
             result = ui.show_approval(spec, validated, warnings, replacing=replacing_summary,
-                                      default_no=bool(unverified))
+                                      default_no=bool(unverified) or left_out)
             if result is True:
                 approved = True
                 break
@@ -427,6 +429,7 @@ def init(
                 kept = {p.name for p in spec.packages}
                 unverified = [n for n in unverified if n in kept]
                 warnings = active_module.validate_spec(spec.model_dump())
+                warnings += [{"level": "caution", "message": note} for note in screened_notes]
                 warnings += unverified_warnings(unverified)
                 commands = active_module.dispatch(spec.model_dump())
                 command_objects = [
