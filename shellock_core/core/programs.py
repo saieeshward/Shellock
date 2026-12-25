@@ -44,24 +44,37 @@ NPM_FILES = (".npmrc", "package.json", "package-lock.json", "npm-shrinkwrap.json
              "yarn.lock", "node_modules")
 
 
-def npm_folders(start: str) -> list[str]:
-    """*start* and the folders above it that npm may work in instead.
+# Where the search upwards ends: None for the top of the file system. Tests
+# set a folder, so that what is above it on the test machine does not count.
+TOP: str | None = None
 
-    The home folder and what is above it are the user's own.
-    """
-    home = os.path.normcase(os.path.realpath(os.path.expanduser("~")))
+
+def npm_folders(start: str) -> list[str]:
+    """*start* and every folder above it: npm looks for its project all the way up."""
+    top = TOP and os.path.normcase(os.path.realpath(TOP))
     folder, found = os.path.abspath(start), []
-    while os.path.normcase(folder) != home:
+    while True:
         found.append(folder)
-        if (parent := os.path.dirname(folder)) == folder:
-            break
+        parent = os.path.dirname(folder)
+        if parent == folder or (top and os.path.normcase(os.path.realpath(folder)) == top):
+            return found
         folder = parent
-    return found
 
 
 def npm_files(names: tuple[str, ...] = NPM_FILES) -> list[str]:
-    """Those of *names* here or in a folder above: npm looks upwards."""
-    return [p for folder in npm_folders(os.getcwd()) for n in names
+    """Those of *names* here or in a folder above: npm looks upwards.
+
+    Here always, even in the home folder. Above, the home folder and what is
+    above it are the user's own.
+    """
+    home = os.path.normcase(os.path.realpath(os.path.expanduser("~")))
+    here, *above = npm_folders(os.getcwd())
+    folders = [here]
+    for folder in above:
+        if os.path.normcase(folder) == home:
+            break
+        folders.append(folder)
+    return [p for folder in folders for n in names
             if os.path.lexists(p := os.path.join(folder, n))]
 
 

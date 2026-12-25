@@ -416,7 +416,8 @@ def test_s4_yes_does_not_run_npm(real_npm, listener, monkeypatch):
     out = shellock("rollback", "--yes")  # nobody there to answer
     assert asked == [], out.output
     assert out.exit_code == 1 and "Rollback cancelled" in out.output
-    assert "npm reads this project's settings" in out.output
+    assert "npm reads the settings and lock files here" in out.output
+    assert "(.npmrc, package.json)" in out.output
 
 
 def git_dependency(tmp_path, how):

@@ -11,6 +11,7 @@ Commands:
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import shlex
@@ -1090,8 +1091,13 @@ def rollback(
     """Undo a previous action by executing its stored rollback commands."""
     from shellock_core.core import dispatcher, registry, ui
     from shellock_core.core.environments import real_env
-    from shellock_core.core.programs import npm_files
-    from shellock_core.core.rollback import changes_another_projects_env, runs_npm, screen
+    from shellock_core.core.programs import NPM_FILES, npm_files
+    from shellock_core.core.rollback import (
+        changes_another_projects_env,
+        removed_envs,
+        runs_npm,
+        screen,
+    )
     from shellock_core.core.schemas import ActionType, EnvSpec
 
     _check_onboarding()
@@ -1103,28 +1109,37 @@ def rollback(
         ui.show_error("No actions to rollback.")
         raise typer.Exit(1)
 
-    # What a rollback has fully undone: one that was only partly done can be retried
+    # What a rollback has fully undone: one that was only partly done can be retried.
+    # An older Shellock kept the target only in the text "Rollback of <id>".
     undone = {
-        (a.trigger_error or "").removeprefix("Rollback of ")
+        a.undoes or (a.trigger_error or "").removeprefix("Rollback of ")
         for a in history.actions
         if a.type == ActionType.ROLLBACK and a.result == "success"
     }
+    eligible = [a for a in history.actions
+                if a.type != ActionType.ROLLBACK and a.id not in undone]
 
     # Find the target action (when defaulting, skip rollbacks and what they undid)
+    earlier = None  # what the default goes to next, once the target is undone
     if action_id:
         target = next((a for a in history.actions if a.id == action_id), None)
         if not target:
             ui.show_error(f"Action '{action_id}' not found.")
             raise typer.Exit(1)
+        if target.id in undone:
+            ui.show_error(f"Action '{target.id}' was already rolled back. Nothing was run.")
+            raise typer.Exit(1)
     else:
-        target = next(
-            (a for a in reversed(history.actions)
-             if a.type != ActionType.ROLLBACK and a.id not in undone),
-            None,
-        )
-        if not target:
+        if not eligible:
             ui.show_error("No eligible actions to rollback.")
             raise typer.Exit(1)
+        target = eligible[-1]
+        earlier = eligible[-2] if len(eligible) > 1 else None
+
+    def further_back() -> None:
+        """A plain "rollback" stays on an action until it is undone: name the next."""
+        if earlier is not None:
+            ui.show_info(f"To roll back the action before it: shellock rollback {earlier.id}")
 
     # Guard: rollback_commands may be absent on old history entries
     if not target.rollback_commands:
@@ -1134,6 +1149,7 @@ def rollback(
             "may also be older than rollback support, or of a kind that has none."
         )
         ui.show_info("You can manually undo by running the appropriate commands.")
+        further_back()
         raise typer.Exit(1)
 
     # The history file sits in the project: only known shapes of command run
@@ -1147,29 +1163,16 @@ def rollback(
     npm = runs_npm(commands)
     if npm:
         # Lock files too: they name the addresses packages are fetched from
-        reads = ", ".join(ui.visible(os.path.relpath(path, cwd)) for path in npm_files())
+        settings = tuple(n for n in NPM_FILES if n != "node_modules")
+        reads = ", ".join(ui.visible(os.path.relpath(path, cwd)) for path in npm_files(settings))
         notes.append(
-            "npm reads this project's settings and lock files "
-            f"({reads or '.npmrc, package.json'}): it can fetch from servers they "
-            "name and send them your environment variables. "
-            "Check them if you did not write them."
+            (f"npm reads the settings and lock files here or in a folder above ({reads}): "
+             "it can fetch from servers they name and send them your environment "
+             "variables. Check them if you did not write them."
+             if reads else
+             "npm reads settings and lock files here or in a folder above; none were found.")
             + (" --yes does not run npm." if yes else "")
         )
-
-    # Confirmation gate (--yes skips the question, not the list)
-    ask = not yes or bool(others) or npm
-    confirmed = ui.show_rollback_plan(
-        target.id, target.type.value, commands, refused, ask=ask, notes=notes)
-    if not commands:
-        ui.show_error("Nothing was run.")
-        raise typer.Exit(1)
-    if ask and not confirmed:
-        ui.show_info("Rollback cancelled.")
-        raise typer.Exit(1 if yes else 0)
-
-    ui.show_info("Executing rollback commands...")
-    rollback_result = dispatcher.execute_rollback_commands(commands, cwd=cwd)
-    complete = rollback_result.all_succeeded and not refused
 
     # spec.json belongs to the latest action with a spec that is still in place.
     # If that is the target, the one before it comes back.
@@ -1186,6 +1189,36 @@ def rollback(
                 pass
             break
 
+    # Would spec.json name an environment this rollback removes? Asked first, also with --yes
+    stays = later is not None or bool(refused)  # then spec.json is not changed
+    after = registry.load_spec(cwd) if stays else previous_spec
+    lost = None
+    if after and after.env_path and real_env(after.env_path) in removed_envs(commands):
+        lost = after.env_path
+        why = (f"the later action '{later.id}' set it" if later is not None
+               else "not every stored command is run, so it is not changed" if refused
+               else f"the spec from before '{target.id}' comes back")
+        notes.append(
+            f"After this rollback spec.json names {lost} ({why}), but the rollback "
+            "removes it." + (" --yes does not remove it." if yes else "")
+        )
+
+    # Confirmation gate (--yes skips the question, not the list)
+    ask = not yes or bool(others) or npm or lost is not None
+    confirmed = ui.show_rollback_plan(
+        target.id, target.type.value, commands, refused, ask=ask, notes=notes)
+    if not commands:
+        ui.show_error("Nothing was run.")
+        further_back()
+        raise typer.Exit(1)
+    if ask and not confirmed:
+        ui.show_info("Rollback cancelled.")
+        raise typer.Exit(1 if yes else 0)
+
+    ui.show_info("Executing rollback commands...")
+    rollback_result = dispatcher.execute_rollback_commands(commands, cwd=cwd)
+    complete = rollback_result.all_succeeded and not refused
+
     if complete:
         if later is not None:
             ui.show_info(f"spec.json was not changed: the later action '{later.id}' set it.")
@@ -1197,7 +1230,7 @@ def rollback(
             ui.show_info("No prior spec found; spec.json removed.")
 
         # Decrement preference weights for tools in the rolled-back INIT action
-        if target.type == ActionType.INIT and target.spec and target.id not in undone:
+        if target.type == ActionType.INIT and target.spec:
             profile = registry.load_profile()
             active_mod_name = target.spec.get("module", "")
             try:
@@ -1214,13 +1247,13 @@ def rollback(
                 pass
             registry.save_profile(profile)
 
-    if not complete or later is not None:  # spec.json was left alone: is its environment there?
-        kept = registry.load_spec(cwd)
-        there = real_env(kept.env_path) if kept and kept.env_path else None
-        if there and any(
-                r.success and r.command.startswith(("rm ", "rmdir "))
-                for r in rollback_result.results) and not os.path.isdir(there):
-            ui.show_warning(f"{kept.env_path} was removed, but spec.json still names it.")
+    # Is the environment spec.json now names still there?
+    kept = registry.load_spec(cwd)
+    there = real_env(kept.env_path) if kept and kept.env_path else None
+    if there and any(
+            r.success and r.command.startswith(("rm ", "rmdir "))
+            for r in rollback_result.results) and not os.path.isdir(there):
+        ui.show_warning(f"{kept.env_path} was removed, but spec.json still names it.")
 
     # Record this rollback in history
     outcome = "success" if complete else "partial"
@@ -1230,6 +1263,7 @@ def rollback(
         commands_run=[r.command for r in rollback_result.results],
         result=outcome,
         trigger_error=f"Rollback of {target.id}",
+        undoes=target.id,
     )
 
     if complete:
@@ -1239,6 +1273,7 @@ def rollback(
             f"Rollback is incomplete: {len(refused)} stored command(s) were not run, "
             "and spec.json was not changed."
         )
+        further_back()
         raise typer.Exit(1)
     else:
         ui.show_warning(
@@ -1246,6 +1281,7 @@ def rollback(
         )
         if rollback_result.first_error:
             ui.show_info(f"First error: {rollback_result.first_error.stderr[:200]}")
+        further_back()
         raise typer.Exit(1)
 
 
@@ -1312,6 +1348,22 @@ def envs() -> None:
 # ── use ────────────────────────────────────────────────────────
 
 
+def _check_readable(env_path: Path) -> None:
+    """Raise PermissionError if *env_path*, or the folder holding it, cannot be read.
+
+    Path.is_dir() does not tell: up to Python 3.13 it raises for a folder that
+    cannot be searched, from 3.14 on it returns False. So access is asked for.
+    """
+    for folder in (env_path.parent, env_path):
+        if os.path.isdir(folder) and not os.access(folder, os.R_OK | os.X_OK):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(folder))
+
+
+def _cannot_read(error: OSError, env_path: Path) -> str:
+    """What could not be read, and why: an OSError need not have a reason."""
+    return f"{error.filename or env_path} cannot be read: {error.strerror or error}"
+
+
 @app.command()
 def use(
     env_name: str = typer.Argument(..., help="Name of the environment to activate"),
@@ -1323,6 +1375,7 @@ def use(
     env_path = envs_dir / env_name
 
     try:
+        _check_readable(env_path)
         if not env_path.is_dir():
             ui.show_error(f"Environment '{env_name}' not found.")
             if envs_dir.is_dir():
@@ -1332,7 +1385,7 @@ def use(
             raise typer.Exit(1)
         ui.show_env_details(env_path)
     except OSError as error:
-        ui.show_error(f"{env_path} cannot be read: {error.strerror}")
+        ui.show_error(_cannot_read(error, env_path))
         raise typer.Exit(1) from None
     _activate_env(env_name, str(env_path))
 
@@ -1356,7 +1409,13 @@ def destroy(
         ui.show_info("See the names with: shellock envs")
         raise typer.Exit(1)
 
-    if not env_path.is_dir():
+    try:
+        _check_readable(env_path)
+        found = env_path.is_dir()
+    except OSError as error:
+        ui.show_error(_cannot_read(error, env_path) + " Nothing was removed.")
+        raise typer.Exit(1) from None
+    if not found:
         ui.show_error(f"Environment '{env_name}' not found.")
         raise typer.Exit(1)
 
@@ -1370,7 +1429,12 @@ def destroy(
             ui.show_info("Cancelled.")
             raise typer.Exit(0)
 
-    _shutil.rmtree(env_path)
+    try:
+        _shutil.rmtree(env_path)
+    except OSError as error:
+        ui.show_error(f"'{env_name}' was not removed completely: "
+                      f"{error.strerror or error} ({error.filename or env_path})")
+        raise typer.Exit(1) from None
     ui.show_success(f"Environment '{env_name}' removed.")
 
 
@@ -1452,6 +1516,7 @@ def info(
 
     lock_file = env_path / "shellock.lock"
     try:
+        _check_readable(env_path)
         if not env_path.is_dir():
             ui.show_error(f"Environment '{env_name}' not found at {env_path}")
             raise typer.Exit(1)
@@ -1459,7 +1524,7 @@ def info(
         run_pip = is_trusted(env_path)
         ui.show_env_details(env_path, run_pip=run_pip)
     except OSError as error:
-        ui.show_error(f"{env_path} cannot be read: {error.strerror}")
+        ui.show_error(_cannot_read(error, env_path))
         raise typer.Exit(1) from None
     if not run_pip:
         ui.show_info("Packages are not listed: this environment is not in ~/.shellock/envs.")

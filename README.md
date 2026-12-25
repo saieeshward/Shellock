@@ -123,9 +123,9 @@ A downloaded project can bring hostile files: a `.shellock` folder, a `.venv`,
 - `fix` defaults to no before any `npm`, `yarn` or `pnpm` command. These run
   the project's scripts and obey its `.npmrc`.
 - `--yes` never approves running `npm` on a project's files. `rollback --yes`
-  asks before any npm command. `init --yes` asks where this folder or one above
-  it (below your home folder) has `.npmrc`, `package.json`, a lock file or
-  `node_modules`, and stops if nobody answers. Without `--yes`, the plan in such
+  asks before any npm command. `init --yes` asks where this folder (even if it
+  is your home folder), or one above it below your home folder, has `.npmrc`,
+  `package.json`, a lock file or `node_modules`, and stops if nobody answers. Without `--yes`, the plan in such
   a folder defaults to no.
 - Where a project has an `.npmrc`, Shellock overrides its `git`, `script-shell`,
   `node-options` and `global` settings. Your own settings of these in `~/.npmrc`
@@ -137,8 +137,9 @@ A downloaded project can bring hostile files: a `.shellock` folder, a `.venv`,
 - Shellock does not write through a link: not its own files in `.shellock`, and
   npm is not run where `package.json`, a lock file or a folder inside
   `node_modules` is a link that npm would follow. npm can work in a folder above
-  the one you are in, so those are checked too, up to your home folder, even
-  where npm would not have used them.
+  the one you are in, so those are checked too, all the way up as npm looks
+  (your home folder and above it as well), even where npm would not have used
+  them.
 - On Windows, programs are never taken from the project folder, and a saved
   network path (`\\server\...`) is not even looked at.
 - `destroy` accepts only the name of one environment.
@@ -178,9 +179,15 @@ environment and in `.shellock/owners`; if either is lost, or the environment is
 older than that note, Shellock asks.
 
 `rollback` without an ID takes the latest action that has not already been fully
-undone, so running it again goes one further back. Rolling back an older action
-by its ID leaves `spec.json` alone if a later action, still in place, set it.
-`init` exits with status 1 if a command fails.
+undone, so once that is done, running it again goes one further back. If the
+latest cannot be fully undone (it has no stored commands, as after an upgrade,
+or one of them was not run or failed), every plain `rollback` stays on it: it
+says so and names the ID of the action before it, which you can roll back by ID.
+An action already rolled back is not run again. Rolling back an older action by
+its ID leaves `spec.json` alone if a later action, still in place, set it; if
+that would leave `spec.json` naming an environment the rollback removes,
+Shellock says so first and asks, also with `--yes`. `init` exits with status 1
+if a command fails.
 
 Commands that need administrator rights are shown, never run. Errors without a
 built-in explanation are reported as not diagnosed.

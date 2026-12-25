@@ -183,6 +183,11 @@ def runs_npm(commands: list[str]) -> bool:
     return any(_words(c)[1:3] == ["uninstall", "--ignore-scripts"] for c in commands)
 
 
+def removed_envs(commands: list[str]) -> list[str | None]:
+    """Where the environments these screened commands remove are, links followed."""
+    return [real_env(_words(c)[-1]) for c in commands if c.startswith(("rm ", "rmdir "))]
+
+
 def changes_another_projects_env(
     commands: list[str], project: str
 ) -> list[tuple[str, str]]:

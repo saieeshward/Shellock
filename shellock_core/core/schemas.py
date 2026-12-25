@@ -154,6 +154,10 @@ class ActionEntry(BaseModel):
         description="ID of the action that caused this error (cascading fix detection)",
     )
     diagnosis_method: DiagnosisMethod | None = None
+    undoes: str | None = Field(
+        default=None,
+        description="For a rollback: ID of the action it undid",
+    )
     timestamp: datetime = Field(default_factory=datetime.now)
 
 

@@ -7,6 +7,7 @@ import secrets
 from pathlib import Path
 
 from shellock_core.core.programs import npm_folders
+from shellock_core.core.ui import visible
 
 
 def envs_dir() -> Path:
@@ -98,7 +99,8 @@ def linked_npm_path(project: str = ".") -> str | None:
     """A link that npm would write or delete through, if any.
 
     With no package.json of its own, or as a workspace, npm works in a folder
-    above *project*, so those are looked at too.
+    above *project*, so those are looked at too, all the way up as npm does:
+    the home folder and above it as well.
 
     A linked package is fine, npm replaces or removes the link itself, and so is
     a linked top "node_modules". Below that, npm 10 follows a linked "@scope",
@@ -127,8 +129,7 @@ def linked_npm_path(project: str = ".") -> str | None:
         return None
 
     here = os.path.abspath(project)
-    # "here" itself always, also when it is the home folder
-    for folder in dict.fromkeys([here, *npm_folders(here)]):
+    for folder in npm_folders(here):
         above = os.path.relpath(folder, here).replace(os.sep, "/")
         shown = "" if above == "." else f"{above}/"
         for name in _NPM_FILES:
@@ -141,7 +142,8 @@ def linked_npm_path(project: str = ".") -> str | None:
 
 
 def linked_note(path: str) -> str:
-    return (f"{path} is a link, and npm would change what it leads to. "
+    # The name can come from a downloaded node_modules
+    return (f"{visible(path)} is a link, and npm would change what it leads to. "
             "Replace the link with a real file or folder first.")
 
 

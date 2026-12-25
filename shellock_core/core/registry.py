@@ -180,6 +180,7 @@ def record_action(
     fix_applied: dict[str, Any] | None = None,
     caused_by: str | None = None,
     diagnosis_method: DiagnosisMethod | None = None,
+    undoes: str | None = None,
 ) -> str:
     """Record an action in the project history. Returns the action ID."""
     history = load_history(project_path)
@@ -198,6 +199,7 @@ def record_action(
         fix_applied=fix_applied,
         caused_by=caused_by,
         diagnosis_method=diagnosis_method,
+        undoes=undoes,
     )
 
     history.actions.append(entry)

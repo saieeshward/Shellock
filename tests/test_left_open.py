@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from shellock_core.core import registry
+from shellock_core.core.environments import note_project
 from shellock_core.core.schemas import ActionType, EnvSpec, PackageSpec
 
 from .test_second_review import (  # noqa: F401  (project and real_npm are fixtures)
@@ -728,14 +729,15 @@ def test_f1_a_linked_scope_folder_above_is_found(tmp_path, monkeypatch):
 
 
 @posix_only
-def test_f1_a_link_in_the_home_folder_is_the_users_own(tmp_path, monkeypatch):
+def test_r5_a_link_in_the_home_folder_is_found_too(tmp_path, monkeypatch):
     from shellock_core.core.environments import linked_npm_path
 
+    # A dotfile manager's link: npm in ~/p, with no package.json, works in ~
     (Path.home() / "package.json").symlink_to(tmp_path / "dotfiles.json")
     (Path.home() / "p").mkdir()
     monkeypatch.chdir(Path.home() / "p")
-    assert linked_npm_path() is None
-    monkeypatch.chdir(Path.home())  # here itself is checked, as before
+    assert linked_npm_path() == "../package.json"
+    monkeypatch.chdir(Path.home())
     assert linked_npm_path() == "package.json"
 
 
@@ -782,20 +784,48 @@ def test_f7_an_empty_variable_is_replaced_and_a_real_one_kept(name):
 # ── round 5, F5: a folder that cannot be searched ───────────────
 
 
+def cannot_search(folder, monkeypatch):
+    """*folder* cannot be listed or searched, also for root (chmod stops no root)."""
+    folder.chmod(0o600)
+    if os.geteuid() == 0:
+        real = os.access
+        monkeypatch.setattr(os, "access", lambda path, mode, **kw: False
+                            if Path(path) == folder else real(path, mode, **kw))
+
+
 @posix_only
+@pytest.mark.parametrize("python", ["up to 3.13", "3.14"])
 @pytest.mark.parametrize("locked", ["the environment", "all environments"])
-@pytest.mark.parametrize("command", ["use", "info"])
-def test_f5_a_folder_that_cannot_be_searched(command, locked):
+@pytest.mark.parametrize("command", ["use", "info", "destroy"])
+def test_f5_a_folder_that_cannot_be_searched(command, locked, python, monkeypatch):
     env = Path.home() / ".shellock" / "envs" / "e"
     env.mkdir()
     folder = env if locked == "the environment" else env.parent
-    folder.chmod(0o600)
+    if python == "3.14":  # is_dir() no longer raises: False for any error
+        monkeypatch.setattr(Path, "is_dir", lambda self, **kw: os.path.isdir(self))
+    cannot_search(folder, monkeypatch)
     try:
-        out = shellock(command, "e")
+        out = shellock(command, "e", *(["-f"] if command == "destroy" else []))
     finally:
         folder.chmod(0o700)
     assert isinstance(out.exception, SystemExit) and out.exit_code == 1, repr(out.exception)
-    assert "cannot be read" in " ".join(out.output.split()), out.output
+    said = " ".join(out.output.split())
+    assert f"{folder} cannot be read: Permission denied" in said, out.output
+    assert env.is_dir()
+
+
+def test_r9_an_error_without_a_reason_is_still_told(monkeypatch):
+    from shellock_core.core import ui
+
+    (Path.home() / ".shellock" / "envs" / "e").mkdir()
+
+    def fails(*args, **kwargs):
+        raise OSError("no reason given")
+
+    monkeypatch.setattr(ui, "show_env_details", fails)
+    for command in ("use", "info"):
+        out = shellock(command, "e")
+        assert out.exit_code == 1 and "cannot be read: no reason given" in out.output, out.output
 
 
 # ── round 5, F6: rollback names the lock files too ──────────────
@@ -814,15 +844,16 @@ def test_f6_rollback_names_the_lock_file_npm_reads(lock):
 # ── round 5, F2 and F4: rolling back after other actions ────────
 
 
-def did_init(env_id, tool=None):
+def did_init(env_id, tool=None, more=()):
     """An "init" that made this environment. Returns the action's ID."""
     env = Path.home() / ".shellock" / "envs" / env_id
     env.mkdir(exist_ok=True)
     spec = EnvSpec(env_id=env_id, module="python", env_path=str(env),
                    packages=[PackageSpec(name=tool)] if tool else [])
     registry.save_spec(".", spec)
+    note_project(env, os.getcwd())  # as init does: "rollback --yes" may remove it
     return registry.record_action(".", ActionType.INIT, spec=spec.model_dump(mode="json"),
-                                  rollback_commands=[f"rm -rf '{env}'"])
+                                  rollback_commands=[f"rm -rf '{env}'", *more])
 
 
 def current_env():
@@ -859,7 +890,10 @@ def test_f2_says_when_the_kept_spec_lost_its_environment():
     first = did_init("a")
     did_init("a")  # replaced under the same name
     out = shellock("rollback", first, answer="yes\n")
-    assert "was removed, but spec.json still names it" in " ".join(out.output.split())
+    said = " ".join(out.output.split())
+    # told before the question (round 5 review, R1), and again after
+    assert said.index("but the rollback removes it") < said.index("Proceed"), said
+    assert "was removed, but spec.json still names it" in said
 
 
 @posix_only
@@ -886,6 +920,199 @@ def test_f4_naming_an_action_again_does_not_count_it_twice():
         profile.record_choice("tools", "black")
     registry.save_profile(profile)
     action = did_init("a", tool="black")
-    for _ in range(2):
-        shellock("rollback", action, answer="yes\n")
+    assert shellock("rollback", action, answer="yes\n").exit_code == 0
+    did_init("a")  # made again, by a later action
+    out = shellock("rollback", action, answer="yes\n")
+    assert out.exit_code == 1 and "already rolled back" in out.output, out.output
+    assert "Proceed" not in out.output and left() == ["a"], out.output
     assert registry.load_profile().preferences["tools"]["black"] == 2
+
+
+# ── round 5 review, R1: the environment spec.json still names ───
+
+
+@posix_only
+@pytest.mark.parametrize("how", ["a later action set the spec", "a command is left out",
+                                 "the spec that comes back names it"])
+def test_r1_yes_does_not_remove_the_environment_spec_json_will_name(how):
+    if how == "a later action set the spec":
+        target = did_init("a")
+        did_init("a")  # replaced under the same name
+    elif how == "a command is left out":  # the rollback is then partial: spec.json stays
+        target = did_init("a", more=["curl http://x.invalid"])
+    else:
+        did_init("a")
+        target = did_init("a")
+    out = shellock("rollback", target, "--yes")
+    said = " ".join(out.output.split())
+    assert out.exit_code == 1 and left() == ["a"], out.output
+    assert f"spec.json names {Path.home()}/.shellock/envs/a" in said, said
+    assert "but the rollback removes it. --yes does not remove it." in said, said
+    assert current_env() == "a"
+
+
+@posix_only
+def test_r1_the_latest_init_is_still_undone_with_yes():
+    did_init("a")
+    did_init("b")
+    out = shellock("rollback", "--yes")
+    assert out.exit_code == 0 and left() == ["a"] and current_env() == "a", out.output
+    assert "but the rollback removes it" not in out.output
+
+
+# ── round 5 review, R2: an action already rolled back ───────────
+
+
+@posix_only
+def test_r2_an_action_already_rolled_back_is_not_run_again():
+    first = did_init("a")
+    assert shellock("rollback", "--yes").exit_code == 0
+    did_init("a")  # made again by a later init
+    out = shellock("rollback", first, "--yes")
+    assert out.exit_code == 1 and "already rolled back" in out.output, out.output
+    assert left() == ["a"] and current_env() == "a", out.output
+
+
+# ── round 5 review, R4: when the latest cannot be undone ────────
+
+
+@posix_only
+@pytest.mark.parametrize("fix", ["has no rollback commands", "has a command left out",
+                                 "has a command that fails"])
+def test_r4_rollback_names_the_action_to_go_further_back(fix):
+    first = did_init("a")
+    stored = {"has no rollback commands": [],
+              "has a command left out": ["curl http://x.invalid"],
+              "has a command that fails": [
+                  f"{Path.home()}/.shellock/envs/gone/bin/pip uninstall -y black"]}[fix]
+    registry.record_action(".", ActionType.FIX, commands_run=["pip install -U black"],
+                           rollback_commands=stored)
+    for _ in range(2):  # the default stays on it
+        out = shellock("rollback", answer="yes\n")
+        said = " ".join(out.output.split())
+        assert out.exit_code == 1 and f"shellock rollback {first}" in said, out.output
+    assert left() == ["a"]
+    assert shellock("rollback", first, answer="yes\n").exit_code == 0
+    assert left() == []
+
+
+def test_r4_with_nothing_before_it_no_action_is_named():
+    registry.record_action(".", ActionType.FIX, commands_run=["pip install -U black"])
+    out = shellock("rollback", "--yes")
+    assert out.exit_code == 1 and "shellock rollback act-" not in out.output, out.output
+
+
+# ── round 5 review, R5 and R6: npm's search goes all the way up ─
+
+
+@posix_only
+@pytest.mark.parametrize("name", ["package.json", "package-lock.json", "npm-shrinkwrap.json",
+                                  "yarn.lock", "node_modules/.package-lock.json"])
+@pytest.mark.parametrize("where", ["in the project", "at the top, outside home"])
+def test_r6_each_linked_file_two_levels_up_is_found(name, where, tmp_path, monkeypatch):
+    from shellock_core.core.environments import _NPM_FILES, linked_npm_path
+
+    assert name in _NPM_FILES
+    # the project is outside the home folder; tmp_path stands for "/"
+    top = Path.cwd() if where == "in the project" else tmp_path
+    (top / name).parent.mkdir(parents=True, exist_ok=True)
+    (top / name).symlink_to(tmp_path / "outside")
+    start = top / "a" / "b"
+    start.mkdir(parents=True)
+    monkeypatch.chdir(start)
+    assert linked_npm_path() == f"../../{name}"
+
+
+def test_r6_the_search_goes_up_to_the_top_of_the_file_system(monkeypatch):
+    from shellock_core.core import programs
+
+    monkeypatch.setattr(programs, "TOP", None)
+    found = programs.npm_folders(os.path.join(os.sep, "x", "y"))
+    assert found == [os.path.join(os.sep, "x", "y"), os.path.join(os.sep, "x"), os.sep]
+
+
+@posix_only
+def test_r5_in_the_home_folder_npm_files_are_still_seen(monkeypatch):
+    from shellock_core.core.programs import child_env, npm_files
+
+    monkeypatch.chdir(Path.home())
+    Path(".npmrc").write_text("script-shell=./evil.sh\n")
+    assert npm_files((".npmrc",)) == [str(Path.home() / ".npmrc")]
+    assert child_env({})["npm_config_script_shell"] == "/bin/sh"
+
+
+@posix_only
+def test_r5_below_home_the_home_folders_files_are_the_users(monkeypatch):
+    from shellock_core.core.programs import npm_files
+
+    Path(Path.home(), ".npmrc").write_text("")
+    (Path.home() / "p").mkdir()
+    monkeypatch.chdir(Path.home() / "p")
+    assert npm_files((".npmrc",)) == []
+
+
+# ── round 5 review, R6: a failed init exits 1, without npm ──────
+
+
+def test_r6_a_failed_python_init_exits_1(monkeypatch):
+    from shellock_core.core import dispatcher
+
+    def run(command, *args, **kwargs):
+        if " -m venv " in command:
+            Path(command.split(" -m venv ")[1].strip("'")).mkdir(parents=True)
+            return dispatcher.CommandResult(command, 0, "", "", True)
+        return dispatcher.CommandResult(command, 1, "", "no such package", False)
+
+    monkeypatch.setattr(dispatcher, "_run_command", run)
+    out = shellock("init", "flask app", "--template", "--name", "e", "--yes")
+    assert out.exit_code == 1 and "Setup failed" in out.output, out.output
+
+
+# ── round 5 review, R7: what the rollback note names ────────────
+
+
+def npm_rollback_note(*files):
+    for name in files:
+        Path(name).mkdir() if name == "node_modules" else Path(name).write_text("{}")
+    registry.record_action(".", ActionType.INIT, rollback_commands=["npm uninstall express"])
+    return " ".join(shellock("rollback", answer="no\n").output.split())
+
+
+def test_r7_the_note_names_settings_and_lock_files_only():
+    said = npm_rollback_note("package.json", "node_modules")
+    assert "settings and lock files here or in a folder above (package.json)" in said, said
+
+
+def test_r7_with_none_found_the_note_names_none():
+    said = npm_rollback_note()
+    assert ".npmrc" not in said and "none were found" in said, said
+
+
+# ── round 5 review, R8: a rollback says what it undid ───────────
+
+
+@posix_only
+def test_r8_the_rollback_record_names_its_target():
+    first = did_init("a")
+    assert shellock("rollback", "--yes").exit_code == 0
+    assert registry.load_history(".").actions[-1].undoes == first
+
+
+@posix_only
+def test_r8_a_rollback_recorded_by_an_older_shellock_still_counts():
+    first = did_init("a")
+    registry.record_action(".", ActionType.ROLLBACK, trigger_error=f"Rollback of {first}")
+    out = shellock("rollback", first, "--yes")
+    assert out.exit_code == 1 and "already rolled back" in out.output, out.output
+    out = shellock("rollback", "--yes")
+    assert out.exit_code == 1 and "No eligible actions" in out.output, out.output
+
+
+# ── round 5 review, R10: a folder's name is shown as written ────
+
+
+def test_r10_a_linked_folders_name_cannot_rewrite_the_screen():
+    from shellock_core.core.environments import linked_note
+
+    note = linked_note("node_modules/@x\x1b[2J\nfake line")
+    assert "\x1b" not in note and "\n" not in note and "@x\\x1b[2J" in note
