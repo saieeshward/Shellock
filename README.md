@@ -136,13 +136,17 @@ A downloaded project can bring hostile files: a `.shellock` folder, a `.venv`,
   file, and writes only inside the project, never through a link.
 - Shellock does not write through a link: not its own files in `.shellock`, and
   npm is not run where `package.json`, a lock file or a folder inside
-  `node_modules` is a link that npm would follow.
+  `node_modules` is a link that npm would follow. npm can work in a folder above
+  the one you are in, so those are checked too, up to your home folder, even
+  where npm would not have used them.
 - On Windows, programs are never taken from the project folder, and a saved
   network path (`\\server\...`) is not even looked at.
 - `destroy` accepts only the name of one environment.
 
 These are not covered:
 
+- The link check is for npm's files: it does not look at `pnpm-lock.yaml`, or
+  at the `node_modules` of the other packages in a workspace.
 - Installing packages runs their code. After you say yes to npm in a project,
   this still happens: the install scripts of the new packages and of everything
   `package.json` already lists (local and git ones too), and the project's own

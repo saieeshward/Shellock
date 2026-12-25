@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 from shellock_core.core import registry
-from shellock_core.core.schemas import EnvSpec, PackageSpec
+from shellock_core.core.schemas import ActionType, EnvSpec, PackageSpec
 
 from .test_second_review import (  # noqa: F401  (project and real_npm are fixtures)
     ASCII_LOCALE,
@@ -651,3 +651,161 @@ def test_r5_an_empty_variable_does_not_hand_npmrc_the_choice(
     out = init("--yes", answer="y\n")
     assert out.exit_code == 0 and installed(), out.output
     assert not marker.exists(), out.output
+
+
+# ── round 5, F1: npm works in a folder above ────────────────────
+
+OLD_LOCK = "# yarn lockfile v1\n"
+
+
+def fix_express():
+    registry.save_spec(".", EnvSpec(env_id="e", module="node"))
+    return shellock("fix", "Cannot find module 'express'", answer="y\n")
+
+
+def rollback_express():
+    registry.record_action(".", ActionType.INIT,
+                           rollback_commands=["npm uninstall express"])
+    return shellock("rollback", answer="yes\n")
+
+
+NPM_CHANGES = {"fix": fix_express, "rollback": rollback_express}
+
+
+def linked_above(name, how, tmp_path, monkeypatch):
+    """npm, started in parent/sub, works in parent, where *name* is a link.
+
+    Returns the file outside that the link leads to, and what it held.
+    """
+    more = {"workspaces": ["sub"]} if how == "workspace" else {}
+    package("parent", "root", dependencies={"express": "^1.0.0"}, **more)
+    Path("parent/sub").mkdir()
+    if how == "workspace":
+        package("parent/sub", "sub")
+    file = tmp_path / "outside"
+    if name == "yarn.lock":
+        file.write_text(OLD_LOCK)
+    elif name == "package.json":
+        Path("parent/package.json").rename(file)
+    else:
+        file.write_text(json.dumps({"name": "root", "lockfileVersion": 3, "packages": {}}))
+    Path("parent", name).symlink_to(file)
+    monkeypatch.chdir("parent/sub")
+    return file, file.read_text()
+
+
+@needs_npm
+@posix_only
+@pytest.mark.parametrize("how", ["plain", "workspace"])
+@pytest.mark.parametrize("name", ["yarn.lock", "package.json", "package-lock.json"])
+@pytest.mark.parametrize("act", NPM_CHANGES)
+def test_f1_npm_does_not_write_through_a_link_in_a_folder_above(
+        act, name, how, express, tmp_path, monkeypatch):
+    file, held = linked_above(name, how, tmp_path, monkeypatch)
+    out = NPM_CHANGES[act]()
+    assert file.read_text() == held, out.output
+    assert f"../{name} is a link" in " ".join(out.output.split()), out.output
+
+
+@needs_npm
+@posix_only
+def test_f1_init_below_a_linked_lock_file_runs_nothing(express, tmp_path, monkeypatch):
+    file, held = linked_above("yarn.lock", "plain", tmp_path, monkeypatch)
+    out = init("--yes", answer="y\n")
+    assert file.read_text() == held and not Path("package.json").exists(), out.output
+    assert out.exit_code == 1 and "../yarn.lock is a link" in " ".join(out.output.split())
+
+
+@posix_only
+def test_f1_a_linked_scope_folder_above_is_found(tmp_path, monkeypatch):
+    from shellock_core.core.environments import linked_npm_path
+
+    Path("node_modules").mkdir()
+    Path("node_modules/@s").symlink_to(tmp_path)
+    Path("sub").mkdir()
+    monkeypatch.chdir("sub")
+    assert linked_npm_path() == "../node_modules/@s"
+
+
+@posix_only
+def test_f1_a_link_in_the_home_folder_is_the_users_own(tmp_path, monkeypatch):
+    from shellock_core.core.environments import linked_npm_path
+
+    (Path.home() / "package.json").symlink_to(tmp_path / "dotfiles.json")
+    (Path.home() / "p").mkdir()
+    monkeypatch.chdir(Path.home() / "p")
+    assert linked_npm_path() is None
+    monkeypatch.chdir(Path.home())  # here itself is checked, as before
+    assert linked_npm_path() == "package.json"
+
+
+# ── round 5, F7: a linked yarn.lock here, for fix and rollback ──
+
+
+@needs_npm
+@posix_only
+@pytest.mark.parametrize("act", NPM_CHANGES)
+def test_f7_fix_and_rollback_do_not_write_through_a_linked_yarn_lock(
+        act, express, tmp_path):
+    package(".", "p", dependencies={"express": "^1.0.0"})
+    file = tmp_path / "outside"
+    file.write_text(OLD_LOCK)
+    Path("yarn.lock").symlink_to(file)
+    out = NPM_CHANGES[act]()
+    assert file.read_text() == OLD_LOCK, out.output
+    assert "yarn.lock is a link" in " ".join(out.output.split()), out.output
+
+
+OVERRIDDEN = ["init_module", "script_shell", "node_options", "git", "global", "location"]
+
+
+def test_f7_these_are_all_the_names_overridden():
+    from shellock_core.core.programs import _own_npm_settings
+
+    assert set(_own_npm_settings({})) == {f"npm_config_{n}" for n in OVERRIDDEN}
+
+
+@pytest.mark.parametrize("name", OVERRIDDEN)
+def test_f7_an_empty_variable_is_replaced_and_a_real_one_kept(name):
+    from shellock_core.core.programs import child_env
+
+    Path(".npmrc").write_text("")
+    ours, upper = f"npm_config_{name}", f"NPM_CONFIG_{name.upper()}"
+    env = child_env({upper: ""})
+    assert env[ours] and upper not in env
+    assert child_env({ours: "mine"})[ours] == "mine"
+    for empty, kept in ((upper, ours), (ours, upper)):
+        env = child_env({empty: "", kept: "mine"})
+        assert env[kept] == "mine" and empty not in env, env
+
+
+# ── round 5, F5: a folder that cannot be searched ───────────────
+
+
+@posix_only
+@pytest.mark.parametrize("locked", ["the environment", "all environments"])
+@pytest.mark.parametrize("command", ["use", "info"])
+def test_f5_a_folder_that_cannot_be_searched(command, locked):
+    env = Path.home() / ".shellock" / "envs" / "e"
+    env.mkdir()
+    folder = env if locked == "the environment" else env.parent
+    folder.chmod(0o600)
+    try:
+        out = shellock(command, "e")
+    finally:
+        folder.chmod(0o700)
+    assert isinstance(out.exception, SystemExit) and out.exit_code == 1, repr(out.exception)
+    assert "cannot be read" in " ".join(out.output.split()), out.output
+
+
+# ── round 5, F6: rollback names the lock files too ──────────────
+
+
+@pytest.mark.parametrize("lock", ["yarn.lock", "package-lock.json", "npm-shrinkwrap.json"])
+def test_f6_rollback_names_the_lock_file_npm_reads(lock):
+    package(".", "p")
+    Path(lock).write_text("")
+    registry.record_action(".", ActionType.INIT,
+                           rollback_commands=["npm uninstall express"])
+    out = shellock("rollback", answer="no\n")
+    assert lock in out.output, out.output

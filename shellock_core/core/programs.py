@@ -44,19 +44,25 @@ NPM_FILES = (".npmrc", "package.json", "package-lock.json", "npm-shrinkwrap.json
              "yarn.lock", "node_modules")
 
 
-def npm_files(names: tuple[str, ...] = NPM_FILES) -> list[str]:
-    """Those of *names* here or in a folder above: npm looks upwards.
+def npm_folders(start: str) -> list[str]:
+    """*start* and the folders above it that npm may work in instead.
 
     The home folder and what is above it are the user's own.
     """
     home = os.path.normcase(os.path.realpath(os.path.expanduser("~")))
-    folder, found = os.getcwd(), []
+    folder, found = os.path.abspath(start), []
     while os.path.normcase(folder) != home:
-        found += [p for n in names if os.path.lexists(p := os.path.join(folder, n))]
+        found.append(folder)
         if (parent := os.path.dirname(folder)) == folder:
             break
         folder = parent
     return found
+
+
+def npm_files(names: tuple[str, ...] = NPM_FILES) -> list[str]:
+    """Those of *names* here or in a folder above: npm looks upwards."""
+    return [p for folder in npm_folders(os.getcwd()) for n in names
+            if os.path.lexists(p := os.path.join(folder, n))]
 
 
 def _own_npm_settings(env: dict[str, str]) -> dict[str, str]:

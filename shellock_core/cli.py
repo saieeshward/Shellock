@@ -1089,6 +1089,7 @@ def rollback(
     """Undo a previous action by executing its stored rollback commands."""
     from shellock_core.core import dispatcher, registry, ui
     from shellock_core.core.environments import real_env
+    from shellock_core.core.programs import npm_files
     from shellock_core.core.rollback import changes_another_projects_env, runs_npm, screen
     from shellock_core.core.schemas import ActionType, EnvSpec
 
@@ -1136,10 +1137,13 @@ def rollback(
 
     npm = runs_npm(commands)
     if npm:
+        # Lock files too: they name the addresses packages are fetched from
+        reads = ", ".join(ui.visible(os.path.relpath(path, cwd)) for path in npm_files())
         notes.append(
-            "npm reads this project's settings (.npmrc, package.json): it can fetch "
-            "from servers they name and send them your environment variables. Check "
-            "them if you did not write them."
+            "npm reads this project's settings and lock files "
+            f"({reads or '.npmrc, package.json'}): it can fetch from servers they "
+            "name and send them your environment variables. "
+            "Check them if you did not write them."
             + (" --yes does not run npm." if yes else "")
         )
 
@@ -1305,15 +1309,18 @@ def use(
     envs_dir = Path.home() / ".shellock" / "envs"
     env_path = envs_dir / env_name
 
-    if not env_path.is_dir():
-        ui.show_error(f"Environment '{env_name}' not found.")
-        if envs_dir.is_dir():
-            available = [d.name for d in envs_dir.iterdir() if d.is_dir()]
-            if available:
-                ui.show_info(f"Available: {', '.join(available)}")
-        raise typer.Exit(1)
-
-    ui.show_env_details(env_path)
+    try:
+        if not env_path.is_dir():
+            ui.show_error(f"Environment '{env_name}' not found.")
+            if envs_dir.is_dir():
+                available = [d.name for d in envs_dir.iterdir() if d.is_dir()]
+                if available:
+                    ui.show_info(f"Available: {', '.join(available)}")
+            raise typer.Exit(1)
+        ui.show_env_details(env_path)
+    except OSError as error:
+        ui.show_error(f"{env_path} cannot be read: {error.strerror}")
+        raise typer.Exit(1) from None
     _activate_env(env_name, str(env_path))
 
 
@@ -1430,14 +1437,13 @@ def info(
             ui.show_error("No environment found. Provide a name or run from a Shellock project.")
             raise typer.Exit(1)
 
-    if not env_path.is_dir():
-        ui.show_error(f"Environment '{env_name}' not found at {env_path}")
-        raise typer.Exit(1)
-
-    # Listing packages runs the environment's pip
-    run_pip = is_trusted(env_path)
     lock_file = env_path / "shellock.lock"
     try:
+        if not env_path.is_dir():
+            ui.show_error(f"Environment '{env_name}' not found at {env_path}")
+            raise typer.Exit(1)
+        # Listing packages runs the environment's pip
+        run_pip = is_trusted(env_path)
         ui.show_env_details(env_path, run_pip=run_pip)
     except OSError as error:
         ui.show_error(f"{env_path} cannot be read: {error.strerror}")

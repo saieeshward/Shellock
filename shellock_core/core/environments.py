@@ -6,6 +6,8 @@ import os
 import secrets
 from pathlib import Path
 
+from shellock_core.core.programs import npm_folders
+
 
 def envs_dir() -> Path:
     return Path.home() / ".shellock" / "envs"
@@ -93,10 +95,13 @@ _NPM_FILES = ("package.json", "package-lock.json", "npm-shrinkwrap.json",
 
 
 def linked_npm_path(project: str = ".") -> str | None:
-    """A link in *project* that npm would write or delete through, if any.
+    """A link that npm would write or delete through, if any.
 
-    A linked package is fine, npm replaces or removes the link itself, and so
-    is a linked top "node_modules". Below that, npm 10 follows a linked "@scope",
+    With no package.json of its own, or as a workspace, npm works in a folder
+    above *project*, so those are looked at too.
+
+    A linked package is fine, npm replaces or removes the link itself, and so is
+    a linked top "node_modules". Below that, npm 10 follows a linked "@scope",
     "node_modules" or ".bin" folder and changes what is at the other end.
     """
     def inside(modules: str, shown: str) -> str | None:
@@ -121,11 +126,18 @@ def linked_npm_path(project: str = ".") -> str | None:
                 return found
         return None
 
-    for name in _NPM_FILES:
-        if os.path.islink(os.path.join(project, name)):
-            return name
-    modules = os.path.join(project, "node_modules")
-    return None if os.path.islink(modules) else inside(modules, "node_modules")
+    here = os.path.abspath(project)
+    # "here" itself always, also when it is the home folder
+    for folder in dict.fromkeys([here, *npm_folders(here)]):
+        above = os.path.relpath(folder, here).replace(os.sep, "/")
+        shown = "" if above == "." else f"{above}/"
+        for name in _NPM_FILES:
+            if os.path.islink(os.path.join(folder, name)):
+                return shown + name
+        modules = os.path.join(folder, "node_modules")
+        if not os.path.islink(modules) and (found := inside(modules, f"{shown}node_modules")):
+            return found
+    return None
 
 
 def linked_note(path: str) -> str:
