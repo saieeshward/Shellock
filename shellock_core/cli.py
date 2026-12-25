@@ -561,6 +561,7 @@ def init(
         ui.show_error("Setup failed. Run 'shellock fix' to diagnose.")
         if result.failed_stderr:
             ui.show_info(f"Error: {result.failed_stderr[:200]}")
+        raise typer.Exit(1)
 
 
 # ── fix ─────────────────────────────────────────────────────────
@@ -1102,7 +1103,14 @@ def rollback(
         ui.show_error("No actions to rollback.")
         raise typer.Exit(1)
 
-    # Find the target action (skip ROLLBACK entries when defaulting)
+    # What a rollback has fully undone: one that was only partly done can be retried
+    undone = {
+        (a.trigger_error or "").removeprefix("Rollback of ")
+        for a in history.actions
+        if a.type == ActionType.ROLLBACK and a.result == "success"
+    }
+
+    # Find the target action (when defaulting, skip rollbacks and what they undid)
     if action_id:
         target = next((a for a in history.actions if a.id == action_id), None)
         if not target:
@@ -1110,7 +1118,8 @@ def rollback(
             raise typer.Exit(1)
     else:
         target = next(
-            (a for a in reversed(history.actions) if a.type != ActionType.ROLLBACK),
+            (a for a in reversed(history.actions)
+             if a.type != ActionType.ROLLBACK and a.id not in undone),
             None,
         )
         if not target:
@@ -1162,21 +1171,25 @@ def rollback(
     rollback_result = dispatcher.execute_rollback_commands(commands, cwd=cwd)
     complete = rollback_result.all_succeeded and not refused
 
-    # Restore the previous spec: walk backwards to find the entry just before target
+    # spec.json belongs to the latest action with a spec that is still in place.
+    # If that is the target, the one before it comes back.
+    at = history.actions.index(target)
+    in_place = [(i, a) for i, a in enumerate(history.actions)
+                if a.spec is not None and a.id not in undone and i != at]
+    later = next((a for i, a in reversed(in_place) if i > at), None)
     previous_spec: "EnvSpec | None" = None
-    found_target = False
-    for action in reversed(history.actions):
-        if found_target and action.spec is not None:
+    for i, action in reversed(in_place):
+        if i < at:
             try:
                 previous_spec = EnvSpec.model_validate(action.spec)
             except Exception:
                 pass
             break
-        if action.id == target.id:
-            found_target = True
 
     if complete:
-        if previous_spec is not None:
+        if later is not None:
+            ui.show_info(f"spec.json was not changed: the later action '{later.id}' set it.")
+        elif previous_spec is not None:
             registry.save_spec(cwd, previous_spec)
             ui.show_info(f"Restored spec to state before '{target.id}'.")
         else:
@@ -1184,7 +1197,7 @@ def rollback(
             ui.show_info("No prior spec found; spec.json removed.")
 
         # Decrement preference weights for tools in the rolled-back INIT action
-        if target.type == ActionType.INIT and target.spec:
+        if target.type == ActionType.INIT and target.spec and target.id not in undone:
             profile = registry.load_profile()
             active_mod_name = target.spec.get("module", "")
             try:
@@ -1201,7 +1214,7 @@ def rollback(
                 pass
             registry.save_profile(profile)
 
-    if not complete:  # spec.json was left alone: is its environment still there?
+    if not complete or later is not None:  # spec.json was left alone: is its environment there?
         kept = registry.load_spec(cwd)
         there = real_env(kept.env_path) if kept and kept.env_path else None
         if there and any(

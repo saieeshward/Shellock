@@ -191,7 +191,7 @@ def test_npm_init_does_not_create_a_workspace_outside(express, tmp_path, monkeyp
     out, said = in_a_folder_below("workspace=../../made", monkeypatch)
     # npm ran and refused: it will not take a workspace with workspaces off
     assert "Can not use --no-workspaces and --workspace" in said, out.output
-    assert "Setup failed" in said and out.exit_code == 0, out.output  # init's own way
+    assert "Setup failed" in said and out.exit_code == 1, out.output
     assert not (tmp_path / "project" / "made").exists()
     assert not (tmp_path / "made").exists()
 
@@ -809,3 +809,83 @@ def test_f6_rollback_names_the_lock_file_npm_reads(lock):
                            rollback_commands=["npm uninstall express"])
     out = shellock("rollback", answer="no\n")
     assert lock in out.output, out.output
+
+
+# ── round 5, F2 and F4: rolling back after other actions ────────
+
+
+def did_init(env_id, tool=None):
+    """An "init" that made this environment. Returns the action's ID."""
+    env = Path.home() / ".shellock" / "envs" / env_id
+    env.mkdir(exist_ok=True)
+    spec = EnvSpec(env_id=env_id, module="python", env_path=str(env),
+                   packages=[PackageSpec(name=tool)] if tool else [])
+    registry.save_spec(".", spec)
+    return registry.record_action(".", ActionType.INIT, spec=spec.model_dump(mode="json"),
+                                  rollback_commands=[f"rm -rf '{env}'"])
+
+
+def current_env():
+    spec = registry.load_spec(".")
+    return spec.env_id if spec else None
+
+
+def left():
+    return sorted(p.name for p in (Path.home() / ".shellock" / "envs").iterdir())
+
+
+@posix_only
+def test_f2_rolling_back_an_older_action_keeps_the_current_spec():
+    first = did_init("a")
+    did_init("b")
+    out = shellock("rollback", first, answer="yes\n")
+    assert out.exit_code == 0 and left() == ["b"], out.output
+    assert current_env() == "b", out.output
+    assert "spec.json was not changed" in " ".join(out.output.split()), out.output
+
+
+@posix_only
+def test_f2_the_spec_of_a_rolled_back_action_is_not_restored():
+    did_init("a")
+    did_init("b")
+    assert shellock("rollback", answer="yes\n").exit_code == 0
+    did_init("c")
+    assert shellock("rollback", answer="yes\n").exit_code == 0
+    assert current_env() == "a" and left() == ["a"]
+
+
+@posix_only
+def test_f2_says_when_the_kept_spec_lost_its_environment():
+    first = did_init("a")
+    did_init("a")  # replaced under the same name
+    out = shellock("rollback", first, answer="yes\n")
+    assert "was removed, but spec.json still names it" in " ".join(out.output.split())
+
+
+@posix_only
+def test_f4_a_second_rollback_goes_one_further_back():
+    profile = registry.load_profile()
+    for _ in range(3):
+        profile.record_choice("tools", "black")
+    registry.save_profile(profile)
+    did_init("a")
+    did_init("b", tool="black")
+    assert shellock("rollback", answer="yes\n").exit_code == 0
+    assert left() == ["a"]
+    out = shellock("rollback", answer="yes\n")
+    assert out.exit_code == 0 and left() == [] and current_env() is None, out.output
+    assert registry.load_profile().preferences["tools"]["black"] == 2
+    out = shellock("rollback", answer="yes\n")
+    assert out.exit_code == 1 and "No eligible actions" in out.output, out.output
+
+
+@posix_only
+def test_f4_naming_an_action_again_does_not_count_it_twice():
+    profile = registry.load_profile()
+    for _ in range(3):
+        profile.record_choice("tools", "black")
+    registry.save_profile(profile)
+    action = did_init("a", tool="black")
+    for _ in range(2):
+        shellock("rollback", action, answer="yes\n")
+    assert registry.load_profile().preferences["tools"]["black"] == 2

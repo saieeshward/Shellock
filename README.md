@@ -177,6 +177,11 @@ package that was there before the fix. `init` notes the project in the
 environment and in `.shellock/owners`; if either is lost, or the environment is
 older than that note, Shellock asks.
 
+`rollback` without an ID takes the latest action that has not already been fully
+undone, so running it again goes one further back. Rolling back an older action
+by its ID leaves `spec.json` alone if a later action, still in place, set it.
+`init` exits with status 1 if a command fails.
+
 Commands that need administrator rights are shown, never run. Errors without a
 built-in explanation are reported as not diagnosed.
 
