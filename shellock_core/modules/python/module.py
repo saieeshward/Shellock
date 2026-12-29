@@ -14,13 +14,14 @@ import importlib.metadata
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import sysconfig
 from pathlib import Path
 from typing import Any
 
+from shellock_core.core import programs
+from shellock_core.core.programs import find_program
 from shellock_core.core.dispatcher import quote
 from shellock_core.module_base import ShellockModule
 from shellock_core.modules.python import packages
@@ -30,7 +31,7 @@ from shellock_core.modules.python import packages
 _PATH_WORD = r"""(?:'[^']*'|"'"|"[^"$`\\]*"|[\w./~:@+,=-])+"""
 # The whole command must be this: an environment prefix can precede anything
 _PYENV_VENV = re.compile(
-    r"PYENV_VERSION=\d+(\.\d+){0,2} pyenv exec python -m venv " + _PATH_WORD
+    r"PYENV_VERSION=\d+(\.\d+){0,2} pyenv exec python (-I )?-m venv " + _PATH_WORD
 )
 
 
@@ -57,10 +58,13 @@ class PythonModule(ShellockModule):
         "pip freeze",
         "python -m venv",
         "python3 -m venv",
+        "python -I -m venv",  # -I: nothing is imported from the project folder
+        "python3 -I -m venv",
         "python3.",           # matches python3.11, python3.12, etc.
         "pip.exe install",
         "pip.exe uninstall",
         "python.exe -m pip install",  # Windows: pip cannot replace itself
+        "python.exe -I -m pip install",
         "pyenv install",
         "pyenv local",
         "pyenv global",
@@ -119,7 +123,7 @@ class PythonModule(ShellockModule):
             "venv_path": sys.prefix if sys.prefix != sys.base_prefix else None,
             "site_packages": sysconfig.get_path("purelib"),
             "installed_packages": {},
-            "pyenv_available": shutil.which("pyenv") is not None,
+            "pyenv_available": find_program("pyenv") is not None,
             "available_pythons": [],
         }
 
@@ -133,7 +137,7 @@ class PythonModule(ShellockModule):
         # Check for pyenv-managed Python versions
         if result["pyenv_available"]:
             try:
-                proc = subprocess.run(
+                proc = programs.run(
                     ["pyenv", "versions", "--bare"],
                     capture_output=True, text=True, timeout=5,
                 )
@@ -247,13 +251,13 @@ class PythonModule(ShellockModule):
                 "message": f"'python{runtime}' not found; using {found}.",
             })
         if runtime and os.name != "nt" and not found:
-            if shutil.which("pyenv"):
+            if find_program("pyenv"):
                 warnings.append({
                     "level": "caution",
                     "message": f"'python{runtime}' not found. Will install Python {runtime} via pyenv.",
                     "suggestion": f"pyenv install {runtime}",
                 })
-            elif shutil.which("uv"):
+            elif find_program("uv"):
                 warnings.append({
                     "level": "caution",
                     "message": f"'python{runtime}' not found. uv will download Python {runtime}.",
@@ -282,20 +286,21 @@ class PythonModule(ShellockModule):
         rollback_rm = f'rmdir /s /q {q_env_path}' if is_windows else f'rm -rf {q_env_path}'
 
         commands = []
-        venv_cmd = f"{python_cmd} -m venv {q_env_path}"
+        venv_cmd = f"{python_cmd} -I -m venv {q_env_path}"
 
         # The requested Python is missing: use pyenv or uv if the user has one.
         # Otherwise propose nothing; validate_spec says how to get it.
         if not is_windows and runtime and not found:
-            if shutil.which("pyenv"):
+            if find_program("pyenv"):
                 commands.append({
                     "command": f"pyenv install {runtime} --skip-existing",
                     "impact": "caution",
                     "description": f"Install Python {runtime} via pyenv",
                 })
-                venv_cmd = f"PYENV_VERSION={runtime} pyenv exec python -m venv {q_env_path}"
-            elif shutil.which("uv"):
-                venv_cmd = f"uv venv --seed --python {runtime} {q_env_path}"
+                venv_cmd = f"PYENV_VERSION={runtime} pyenv exec python -I -m venv {q_env_path}"
+            elif find_program("uv"):
+                # --no-config: a project's uv.toml would choose where pip comes from
+                venv_cmd = f"uv venv --seed --python {runtime} --no-config {q_env_path}"
             else:
                 return []
 
@@ -389,7 +394,7 @@ class PythonModule(ShellockModule):
                 python_cmd = "python3"
             return {
                 "action": "configure",
-                "commands": [f"{python_cmd} -m venv .venv"],
+                "commands": [f"{python_cmd} -I -m venv .venv"],
                 "manual": [activate],
                 "reasoning": "System Python is externally managed (PEP 668). Use a virtual environment instead.",
             }
@@ -401,7 +406,7 @@ class PythonModule(ShellockModule):
             # Find what IS available
             available = []
             for candidate in ["python3", "python3.9", "python3.10", "python3.11", "python3.12", "python3.13"]:
-                if shutil.which(candidate):
+                if find_program(candidate):
                     available.append(candidate)
             default_python = available[0] if available else "python3"
             return {
@@ -500,7 +505,7 @@ class PythonModule(ShellockModule):
         reason += f" (Shellock runs on {here}; your project's Python may differ.)"
         manual = ["python --version"]
         if packages.is_pip_name(name):  # the line is there to be copied and run
-            manual.append(f"python -m pip index versions {name}")
+            manual.append(f"python -I -m pip index versions {name}")
         return {
             "action": "configure",
             "commands": [],
@@ -524,12 +529,14 @@ class PythonModule(ShellockModule):
                 # The error text is not trusted: only a package name may follow
                 if not packages.is_pip_name(conflict_pkg):
                     continue
-                if not (conflict_pkg.lower() in installed
-                        or packages.is_known(conflict_pkg, "python")):
-                    conflict_pkg, _ = packages.check_name(
-                        conflict_pkg, context.get("project_path") or ".")
-                    if conflict_pkg is None:
-                        continue  # PyPI cannot vouch for it
+                if not packages.is_known(conflict_pkg, "python"):
+                    if conflict_pkg.lower() not in installed:
+                        conflict_pkg, _ = packages.check_name(
+                            conflict_pkg, context.get("project_path") or ".")
+                        if conflict_pkg is None:
+                            continue  # PyPI cannot vouch for it
+                    # Installed or not, "--upgrade" fetches the name from an index,
+                    # where a private package's name may belong to a stranger
                     unverified.append(conflict_pkg)
                 fix_commands.append(f"pip install --upgrade {conflict_pkg}")
                 reasoning_parts.append(
@@ -544,7 +551,12 @@ class PythonModule(ShellockModule):
             }
             if unverified:
                 result["unverified"] = True
-                result["reasoning"] += ". " + packages.unverified_note(unverified, "python")
+                names = ", ".join(f"'{name}'" for name in unverified)
+                result["reasoning"] += (
+                    f". Unverified: {names} not on Shellock's list of known packages, "
+                    "and an upgrade takes whatever has that name on the index pip "
+                    "uses. Check before saying yes."
+                )
             return result
         return None
 
@@ -596,7 +608,7 @@ def _minor(runtime: str) -> str:
 def _installed_python(runtime: str) -> str | None:
     """The command for this version: the exact name, else major.minor."""
     for name in (f"python{runtime}", f"python{_minor(runtime)}"):
-        if shutil.which(name):
+        if find_program(name):
             return name
     return None
 
@@ -604,9 +616,9 @@ def _installed_python(runtime: str) -> str | None:
 def _windows_python_warnings(runtime: str | None) -> list[dict[str, Any]]:
     """On Windows the only command is ``python``: is it there, and which is it?"""
     version = None
-    if shutil.which("python"):
+    if find_program("python"):
         try:
-            proc = subprocess.run(["python", "--version"], capture_output=True,
+            proc = programs.run(["python", "--version"], capture_output=True,
                                   text=True, timeout=5)
             match = re.search(r"Python (\d+(\.\d+)*)", proc.stdout + proc.stderr)
             # The Microsoft Store placeholder is on PATH but fails

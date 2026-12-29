@@ -11,6 +11,7 @@ Commands:
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import shlex
@@ -59,6 +60,7 @@ def _activate_env(env_name: str, env_path: str) -> None:
     """Spawn a subshell with the given environment activated."""
     import subprocess
     from shellock_core.core import ui
+    from shellock_core.core.programs import find_program
 
     is_windows = os.name == "nt"
     bin_dir = Path(env_path) / ("Scripts" if is_windows else "bin")
@@ -75,7 +77,10 @@ def _activate_env(env_name: str, env_path: str) -> None:
     env["SHELLOCK_ENV"] = env_name
 
     if is_windows:
-        shell = os.environ.get("COMSPEC", "cmd.exe")
+        shell = os.environ.get("COMSPEC") or find_program("cmd")
+        if shell is None:
+            ui.show_warning("cmd.exe was not found.")
+            return
         shell_args = [shell]
     else:
         shell = os.environ.get("SHELL", "/bin/sh")
@@ -97,14 +102,14 @@ def _env_pip(env_path: str) -> Path:
 
 def _check_conflicts(spec: "EnvSpec", module: "ShellockModule") -> str | None:
     """Run a quick conflict pre-detection before install."""
-    import subprocess
+    from shellock_core.core import programs
     # A dry run can still build packages, so it too uses only the environment's
     # pip: before that exists there is no check
     if (module.name == "python" and spec.packages and spec.env_path
             and _env_pip(spec.env_path).exists()):
         pkg_names = [p.to_install_string() for p in spec.packages]
         try:
-            result = subprocess.run(
+            result = programs.run(
                 [str(_env_pip(spec.env_path)), "install", "--dry-run", "--report", "-", *pkg_names],
                 capture_output=True, text=True, timeout=30,
             )
@@ -147,8 +152,10 @@ def init(
 ) -> None:
     """Create a new environment from a natural-language description."""
     from shellock_core.core import adaptive, context, dispatcher, registry, ui
+    from shellock_core.core.environments import linked_note, linked_npm_path, note_project
     from shellock_core.core.llm import LLMClient
     from shellock_core.core.module_loader import detect_modules, get_module
+    from shellock_core.core.programs import find_program, npm_files
     from shellock_core.modules.python.module import _clean_runtime as plain_version
     from shellock_core.modules.python.packages import (
         bare_name,
@@ -268,8 +275,7 @@ def init(
                     if better_name:
                         spec_dict["env_id"] = better_name
         else:
-            import shutil
-            if shutil.which("ollama"):
+            if find_program("ollama"):
                 ui.show_warning("Ollama installed but not running. Start with: ollama serve")
             if config.llm_api_key:
                 ui.show_info("Trying Gemini cloud fallback...")
@@ -410,6 +416,18 @@ def init(
         ui.show_info("Nothing to run.")
         raise typer.Exit(0)
 
+    # npm runs what a project's own files say, so here nothing is assumed
+    npm_reads = npm_files() if _runs_node_manager([c.command for c in validated]) else []
+    npm_warning: list[dict[str, str]] = []
+    if npm_reads:
+        names = ", ".join(ui.visible(os.path.relpath(path, cwd)) for path in npm_reads)
+        npm_warning = [{"level": "caution", "message": (
+            f"npm reads {names}: installing can run scripts written in this project "
+            "and in its dependencies, fetch from servers they name, and send those "
+            "your environment variables. Check them if you did not write them."
+        )}]
+        warnings += npm_warning
+
     # Single approval screen: spec + commands together (loop for edit/explain)
     if yes or dry_run:
         ui.show_plan_preview(spec, validated, warnings, replacing=replacing_summary)
@@ -426,7 +444,7 @@ def init(
     else:
         while True:
             result = ui.show_approval(spec, validated, warnings, replacing=replacing_summary,
-                                      default_no=bool(unverified) or left_out)
+                                      default_no=bool(unverified or left_out or npm_reads))
             if result is True:
                 approved = True
                 break
@@ -441,7 +459,7 @@ def init(
                 unverified = [n for n in unverified if n.lower() in kept]
                 warnings = active_module.validate_spec(spec.model_dump())
                 warnings += [{"level": "caution", "message": note} for note in screened_notes]
-                warnings += unverified_warnings(unverified)
+                warnings += unverified_warnings(unverified) + npm_warning
                 commands = active_module.dispatch(spec.model_dump())
                 command_objects = [
                     Command.model_validate(c) if isinstance(c, dict) else Command(command=str(c))
@@ -464,6 +482,19 @@ def init(
 
     to_run = [cmd for cmd in validated if cmd.impact != Impact.BLOCKED]
 
+    if _runs_node_manager([cmd.command for cmd in to_run]) and (link := linked_npm_path(cwd)):
+        ui.show_error(f"Nothing was run. {linked_note(link)}")
+        raise typer.Exit(1)
+    if yes and npm_reads:
+        ui.show_info("--yes does not run npm here without asking.")
+        try:
+            go = typer.confirm("Run npm?", default=False)
+        except typer.Abort:  # nobody there to answer
+            go = False
+        if not go:
+            ui.show_error("Nothing was run.")
+            raise typer.Exit(1)
+
     # Conflict pre-detection dry run (pip check / npm ls)
     if not dry_run and spec.packages:
         conflicts = _check_conflicts(spec, active_module)
@@ -479,6 +510,8 @@ def init(
         env_override=spec.env_vars or None,
         dry_run=dry_run,
     )
+    if not dry_run and spec.env_path:
+        note_project(spec.env_path, cwd)  # "rollback --yes" may then remove it
 
     # Record in audit trail
     rollback_cmds = [cmd.rollback_command for cmd in reversed(to_run) if cmd.rollback_command]
@@ -529,6 +562,7 @@ def init(
         ui.show_error("Setup failed. Run 'shellock fix' to diagnose.")
         if result.failed_stderr:
             ui.show_info(f"Error: {result.failed_stderr[:200]}")
+        raise typer.Exit(1)
 
 
 # ── fix ─────────────────────────────────────────────────────────
@@ -570,7 +604,7 @@ def _module_for_error(error_text: str, cwd: str, default: str | None) -> str:
 
 # pip however it is spelt, at the start of a command
 _PIP_PROGRAM = re.compile(
-    r"""^["']?(?:[^\s"']*[\\/])?(?:pip[\d.]*(?:\.exe)?|python[\d.]*(?:\.exe)?["']?\s+-m\s+pip)(?=["'\s]|$)"""
+    r"""^["']?(?:[^\s"']*[\\/])?(?:pip[\d.]*(?:\.exe)?|python[\d.]*(?:\.exe)?["']?(?:\s+-I)?\s+-m\s+pip)(?=["'\s]|$)"""
 )
 
 
@@ -594,8 +628,10 @@ def _env_commands(commands: list[str], spec: "EnvSpec | None", module_name: str)
         return None
     if spec.module != "python" or not spec.env_path:
         return None
-    pip = _env_pip(spec.env_path)
-    if not pip.exists():
+    # Absolute: the shell must not read a saved path as anything but a path
+    pip = _env_pip(str(Path(spec.env_path).resolve()))
+    # A path with control characters could not be shown as it is
+    if not pip.exists() or not str(pip).isprintable():
         return None
     from shellock_core.core.dispatcher import quote
 
@@ -604,10 +640,34 @@ def _env_commands(commands: list[str], spec: "EnvSpec | None", module_name: str)
             return command
         # On Windows pip.exe refuses to replace itself
         if os.name == "nt" and _CHANGES_PIP.search(command):
-            return f"{quote(str(pip.with_name('python.exe')))} -m pip {command[4:]}"
+            return f"{quote(str(pip.with_name('python.exe')))} -I -m pip {command[4:]}"
         return f"{quote(str(pip))} {command[4:]}"
 
     return [in_environment(c) for c in commands]
+
+
+_NODE_MANAGERS = ("npm", "yarn", "pnpm")
+
+
+def _runs_node_manager(commands: list[str]) -> bool:
+    return any(c.split(maxsplit=1)[0] in _NODE_MANAGERS for c in commands if c.strip())
+
+
+def _venv_over(commands: list[str]) -> str | None:
+    """What one of these would make an environment in, if something is there.
+
+    venv keeps what it finds: a shipped .pth file or "python3" then runs.
+    """
+    from shellock_core.core.rollback import _words
+
+    for command in commands:
+        words = _words(command)
+        for at, word in enumerate(words):
+            if word == "venv" and words[at - 1] in ("-m", "uv"):
+                for target in words[at + 1:]:
+                    if not target.startswith("-") and os.path.lexists(target):
+                        return target
+    return None
 
 
 @app.command()
@@ -618,8 +678,18 @@ def fix(
 ) -> None:
     """Diagnose and fix environment errors using the adaptive loop."""
     from shellock_core.core import adaptive, context, dispatcher, registry, ui
+    from shellock_core.core.environments import (
+        is_trusted,
+        linked_note,
+        linked_npm_path,
+        made_for,
+        real_env,
+    )
     from shellock_core.core.llm import LLMClient
     from shellock_core.core.module_loader import get_module
+    from shellock_core.core.programs import find_program
+    from shellock_core.core.rollback import undo_installs
+    from shellock_core.modules.python.module import PythonModule
     from shellock_core.modules.python.packages import screen_fix
     from shellock_core.core.schemas import (
         ActionType,
@@ -635,6 +705,8 @@ def fix(
     # Diagnosing needs no environment; running a fix does
     spec = registry.load_spec(cwd)
     if spec is not None:
+        if spec.env_path:  # it is a saved file's word: check and run one path
+            spec.env_path = real_env(spec.env_path)
         _check_onboarding()
     config = registry.load_config()
 
@@ -645,7 +717,8 @@ def fix(
             stored_stderr = recent[0].get("failed_stderr")
             if stored_stderr:
                 error_text = stored_stderr
-                ui.show_info(f"Using error from last failed action: {error_text[:100]}")
+                ui.show_info(
+                    f"Using error from last failed action: {ui.visible(error_text[:100])}")
             else:
                 ui.show_error("Last action failed but no error output was stored.")
                 ui.show_info("Usage: shellock fix \"paste the error message here\"")
@@ -678,7 +751,8 @@ def fix(
     if occurrence_count >= 3:
         adaptive.announce_error_escalation(occurrence_count)
         if freq.get("fixes_that_worked"):
-            ui.show_info(f"Previously successful fix: {freq['fixes_that_worked'][-1]}")
+            ui.show_info("Previously successful fix: "
+                         + ui.visible(freq["fixes_that_worked"][-1]))
 
     # ── Resolution order ────────────────────────────────────────
 
@@ -751,8 +825,7 @@ def fix(
                     error_fingerprint=fingerprint,
                 )
         else:
-            import shutil
-            if shutil.which("ollama"):
+            if find_program("ollama"):
                 ui.show_info("Ollama is installed but not running — skipping LLM diagnosis. Start with: ollama serve")
 
     # Layer 4: "I don't know"
@@ -770,16 +843,56 @@ def fix(
     # Show diagnosis and ask to apply
     proposed = (diagnosis.fix or {}).get("commands") or []
     runnable = _env_commands(proposed, spec, module_name) if proposed else None
+    link = linked_npm_path(cwd) if _runs_node_manager(runnable or []) else None
+    if link:
+        ui.show_info(str(diagnosis.fix.get("reasoning") or ""))
+        ui.show_warning(linked_note(link))
+        raise typer.Exit(1)
+    taken = _venv_over(runnable or [])
+    if taken:
+        ui.show_info(str(diagnosis.fix.get("reasoning") or ""))
+        ui.show_warning(
+            f"'{taken}' already exists. Making an environment over it could run files "
+            "that are inside it, so Shellock does not. If you did not make it, delete "
+            "it and run fix again."
+        )
+        raise typer.Exit(1)
     # What is shown before asking is what will run; the record keeps the plain form
     shown = diagnosis
+    # The saved files of a downloaded project can point env_path at its own pip
+    trusted = bool(spec and spec.env_path) and is_trusted(spec.env_path)
+    env_pip_used = runnable is not None and runnable != proposed
+    # Shellock's folder holds every project's environment, under guessable names
+    own = trusted and made_for(spec.env_path, cwd)
     if runnable is not None:
-        shown = diagnosis.model_copy(update={"fix": {**diagnosis.fix, "commands": runnable}})
+        view = {**diagnosis.fix, "commands": runnable}
+        if _runs_node_manager(runnable):
+            view["unverified"] = True
+            view["reasoning"] = (
+                f"{view.get('reasoning') or ''} This runs this project's own scripts "
+                "and those of its packages, and obeys its settings (.npmrc and the "
+                "like): say yes only if you trust this project."
+            ).strip()
+        if env_pip_used and not own:
+            view["unverified"] = True  # the default answer becomes no
+            why = (
+                "was not made for this project. Say yes only if you mean to change it."
+                if trusted else
+                "is not in Shellock's own folder (~/.shellock/envs), and a downloaded "
+                "project can bring its own. Say yes only if you know it is yours."
+            )
+            view["reasoning"] = (
+                f"{view.get('reasoning') or ''} The environment at {spec.env_path} {why}"
+            ).strip()
+        shown = diagnosis.model_copy(update={"fix": view})
     should_apply = ui.show_diagnosis(shown, can_run=runnable is not None)
 
     if should_apply:
         fix_commands = runnable
-        # Snapshot before applying fix
-        if spec.env_path:
+        # Snapshot before applying fix. It runs the environment's pip, so only
+        # in a trusted one, or one whose pip was just shown and approved
+        snap = None
+        if spec.env_path and (trusted or env_pip_used):
             snap = registry.save_snapshot(spec.env_path, label="pre-fix")
             if snap:
                 ui.show_info(f"Snapshot saved: {snap.name}")
@@ -795,16 +908,10 @@ def fix(
             ui.show_error("Every proposed command was blocked by the safety rules. Nothing was run.")
             raise typer.Exit(1)
 
+        installed_before = PythonModule()._env_packages(spec.env_path)
         result = dispatcher.execute_commands(validated, cwd=cwd)
 
-        # Derive rollback commands: pip install X → pip uninstall -y X
-        fix_rollback_cmds = []
-        for cmd_str in fix_commands:
-            m = re.match(r'^(.*?\bpip\d*(?:\.exe)?["\']?)\s+install\s+(.+)$', cmd_str.strip())
-            if m:
-                pip_exe, pkgs = m.group(1), m.group(2)
-                fix_rollback_cmds.append(f"{pip_exe} uninstall -y {pkgs}")
-
+        fix_rollback_cmds, not_undone = undo_installs(fix_commands, set(installed_before))
         registry.record_action(
             project_path=cwd,
             action_type=ActionType.FIX,
@@ -817,6 +924,16 @@ def fix(
             caused_by=caused_by,
             diagnosis_method=diagnosis.method,
         )
+
+        for note in not_undone:
+            ui.show_warning(note)
+        if fix_rollback_cmds and not trusted:
+            ui.show_warning("This environment is not in ~/.shellock/envs, so "
+                            "'shellock rollback' will not run this for you.")
+            for command in fix_rollback_cmds:
+                ui.show_info(f"To undo it yourself: {command}")
+        if snap and any("upgrade" in note for note in not_undone):
+            ui.show_info(f"The versions from before are listed in {snap}")
 
         if result.all_succeeded:
             # Save to global learned fixes knowledge base
@@ -860,25 +977,29 @@ def why() -> None:
         raise typer.Exit(0)
 
     spec = last_init.spec or {}
-    pkg_names = [p.get("name", "") if isinstance(p, dict) else str(p) for p in spec.get("packages", [])]
+    pkg_names = [str(p.get("name", "")) if isinstance(p, dict) else str(p)
+                 for p in spec.get("packages", [])]
 
-    lines = [f"Last environment: [bold]{spec.get('env_id', '?')}[/] ({spec.get('module', '?')} module)"]
+    lines = [f"Last environment: [bold]{ui.markup(spec.get('env_id', '?'))}[/] "
+             f"({ui.markup(spec.get('module', '?'))} module)"]
 
     if spec.get("reasoning"):
-        lines.append(f"\n[bold]Why these packages:[/]\n  {spec['reasoning']}")
+        lines.append("\n[bold]Why these packages:[/]\n  "
+                     + ui.markup(spec["reasoning"], lines=True))
 
     # Which preferences influenced it
     influenced = []
     for pkg in pkg_names:
         count = profile.preferences.get("tools", {}).get(pkg, 0)
         if count >= profile.suggestion_threshold:
-            influenced.append(f"[green]{pkg}[/] (used {count} times before — auto-suggested)")
+            influenced.append(
+                f"[green]{ui.markup(pkg)}[/] (used {count} times before — auto-suggested)")
     if influenced:
         lines.append("\n[bold]Preference-driven choices:[/]\n  " + "\n  ".join(influenced))
 
     # System context signals
     lines.append("\n[bold]Context signals detected:[/]")
-    lines.append(f"  OS: {sys_context.os} / {sys_context.arch}")
+    lines.append(f"  OS: {ui.markup(sys_context.os)} / {ui.markup(sys_context.arch)}")
     lines.append(f"  LLM: {sys_context.llm_tier.value} ({sys_context.llm_provider})")
     if sys_context.cuda_available:
         lines.append("  GPU: CUDA available")
@@ -898,11 +1019,12 @@ def why() -> None:
     if not any(v >= profile.suggestion_threshold for v in profile.preferences.get("tools", {}).values()):
         lines.append("  No tools above suggestion threshold → no automatic suggestions added")
 
-    import os as _os, re as _re
+    import os as _os
+    from rich.text import Text
     if _os.environ.get("SHELLOCK_PLAIN", "").strip() in ("1", "true", "yes"):
         print("\n--- Why? ---")
         for l in lines:
-            print(" ", _re.sub(r"\[.*?\]", "", l))
+            print(" ", Text.from_markup(l).plain)  # our tags go, saved brackets stay
         print()
         return
 
@@ -968,6 +1090,14 @@ def rollback(
 ) -> None:
     """Undo a previous action by executing its stored rollback commands."""
     from shellock_core.core import dispatcher, registry, ui
+    from shellock_core.core.environments import real_env
+    from shellock_core.core.programs import NPM_FILES, npm_files
+    from shellock_core.core.rollback import (
+        changes_another_projects_env,
+        removed_envs,
+        runs_npm,
+        screen,
+    )
     from shellock_core.core.schemas import ActionType, EnvSpec
 
     _check_onboarding()
@@ -979,68 +1109,124 @@ def rollback(
         ui.show_error("No actions to rollback.")
         raise typer.Exit(1)
 
-    # Find the target action (skip ROLLBACK entries when defaulting)
+    # What a rollback has fully undone: one that was only partly done can be retried.
+    # An older Shellock kept the target only in the text "Rollback of <id>".
+    undone = {
+        a.undoes or (a.trigger_error or "").removeprefix("Rollback of ")
+        for a in history.actions
+        if a.type == ActionType.ROLLBACK and a.result == "success"
+    }
+    eligible = [a for a in history.actions
+                if a.type != ActionType.ROLLBACK and a.id not in undone]
+
+    # Find the target action (when defaulting, skip rollbacks and what they undid)
+    earlier = None  # what the default goes to next, once the target is undone
     if action_id:
         target = next((a for a in history.actions if a.id == action_id), None)
         if not target:
             ui.show_error(f"Action '{action_id}' not found.")
             raise typer.Exit(1)
+        if target.id in undone:
+            ui.show_error(f"Action '{target.id}' was already rolled back. Nothing was run.")
+            raise typer.Exit(1)
     else:
-        target = next(
-            (a for a in reversed(history.actions) if a.type != ActionType.ROLLBACK),
-            None,
-        )
-        if not target:
+        if not eligible:
             ui.show_error("No eligible actions to rollback.")
             raise typer.Exit(1)
+        target = eligible[-1]
+        earlier = eligible[-2] if len(eligible) > 1 else None
+
+    def further_back() -> None:
+        """A plain "rollback" stays on an action until it is undone: name the next."""
+        if earlier is not None:
+            ui.show_info(f"To roll back the action before it: shellock rollback {earlier.id}")
 
     # Guard: rollback_commands may be absent on old history entries
     if not target.rollback_commands:
         ui.show_error(
             f"Action '{target.id}' has no stored rollback commands.\n"
-            "This action was recorded before rollback support was added, "
-            "or the module emits no rollback commands for this action type."
+            "Some changes, such as upgrades, cannot be undone safely. The action "
+            "may also be older than rollback support, or of a kind that has none."
         )
         ui.show_info("You can manually undo by running the appropriate commands.")
+        further_back()
         raise typer.Exit(1)
 
-    ui.show_info(f"Target action: {target.id} ({target.type.value}) @ {str(target.timestamp)[:16]}")
+    # The history file sits in the project: only known shapes of command run
+    commands, refused, notes = screen(target.rollback_commands)
 
-    # Confirmation gate (skipped with --yes)
-    if not yes:
-        confirmed = ui.show_rollback_plan(target.id, target.type.value, target.rollback_commands)
-        if not confirmed:
-            ui.show_info("Rollback cancelled.")
-            raise typer.Exit(0)
+    # history.json can name any of the user's environments
+    others = changes_another_projects_env(commands, cwd)
+    notes += [f"{env} was not made for this project, so --yes does not {verb} it."
+              for env, verb in others if yes]
 
-    # Execute rollback commands (bypasses allowlist/blocked-pattern checks)
-    ui.show_info("Executing rollback commands...")
-    rollback_result = dispatcher.execute_rollback_commands(
-        target.rollback_commands,
-        cwd=cwd,
-    )
+    npm = runs_npm(commands)
+    if npm:
+        # Lock files too: they name the addresses packages are fetched from
+        settings = tuple(n for n in NPM_FILES if n != "node_modules")
+        reads = ", ".join(ui.visible(os.path.relpath(path, cwd)) for path in npm_files(settings))
+        notes.append(
+            (f"npm reads the settings and lock files here or in a folder above ({reads}): "
+             "it can fetch from servers they name and send them your environment "
+             "variables. Check them if you did not write them."
+             if reads else
+             "npm reads settings and lock files here or in a folder above; none were found.")
+            + (" --yes does not run npm." if yes else "")
+        )
 
-    # Restore the previous spec: walk backwards to find the entry just before target
+    # spec.json belongs to the latest action with a spec that is still in place.
+    # If that is the target, the one before it comes back.
+    at = history.actions.index(target)
+    in_place = [(i, a) for i, a in enumerate(history.actions)
+                if a.spec is not None and a.id not in undone and i != at]
+    later = next((a for i, a in reversed(in_place) if i > at), None)
     previous_spec: "EnvSpec | None" = None
-    found_target = False
-    for action in reversed(history.actions):
-        if found_target and action.spec is not None:
+    for i, action in reversed(in_place):
+        if i < at:
             try:
                 previous_spec = EnvSpec.model_validate(action.spec)
             except Exception:
                 pass
             break
-        if action.id == target.id:
-            found_target = True
 
-    if rollback_result.all_succeeded:
-        if previous_spec is not None:
+    # Would spec.json name an environment this rollback removes? Asked first, also with --yes
+    stays = later is not None or bool(refused)  # then spec.json is not changed
+    after = registry.load_spec(cwd) if stays else previous_spec
+    lost = None
+    if after and after.env_path and real_env(after.env_path) in removed_envs(commands):
+        lost = after.env_path
+        why = (f"the later action '{later.id}' set it" if later is not None
+               else "not every stored command is run, so it is not changed" if refused
+               else f"the spec from before '{target.id}' comes back")
+        notes.append(
+            f"After this rollback spec.json names {lost} ({why}), but the rollback "
+            "removes it." + (" --yes does not remove it." if yes else "")
+        )
+
+    # Confirmation gate (--yes skips the question, not the list)
+    ask = not yes or bool(others) or npm or lost is not None
+    confirmed = ui.show_rollback_plan(
+        target.id, target.type.value, commands, refused, ask=ask, notes=notes)
+    if not commands:
+        ui.show_error("Nothing was run.")
+        further_back()
+        raise typer.Exit(1)
+    if ask and not confirmed:
+        ui.show_info("Rollback cancelled.")
+        raise typer.Exit(1 if yes else 0)
+
+    ui.show_info("Executing rollback commands...")
+    rollback_result = dispatcher.execute_rollback_commands(commands, cwd=cwd)
+    complete = rollback_result.all_succeeded and not refused
+
+    if complete:
+        if later is not None:
+            ui.show_info(f"spec.json was not changed: the later action '{later.id}' set it.")
+        elif previous_spec is not None:
             registry.save_spec(cwd, previous_spec)
             ui.show_info(f"Restored spec to state before '{target.id}'.")
         else:
-            spec_file = Path(cwd) / ".shellock" / "spec.json"
-            if spec_file.exists():
-                spec_file.unlink()
+            registry.remove_spec(cwd)
             ui.show_info("No prior spec found; spec.json removed.")
 
         # Decrement preference weights for tools in the rolled-back INIT action
@@ -1061,24 +1247,41 @@ def rollback(
                 pass
             registry.save_profile(profile)
 
+    # Is the environment spec.json now names still there?
+    kept = registry.load_spec(cwd)
+    there = real_env(kept.env_path) if kept and kept.env_path else None
+    if there and any(
+            r.success and r.command.startswith(("rm ", "rmdir "))
+            for r in rollback_result.results) and not os.path.isdir(there):
+        ui.show_warning(f"{kept.env_path} was removed, but spec.json still names it.")
+
     # Record this rollback in history
-    outcome = "success" if rollback_result.all_succeeded else "partial"
+    outcome = "success" if complete else "partial"
     registry.record_action(
         project_path=cwd,
         action_type=ActionType.ROLLBACK,
         commands_run=[r.command for r in rollback_result.results],
         result=outcome,
         trigger_error=f"Rollback of {target.id}",
+        undoes=target.id,
     )
 
-    if rollback_result.all_succeeded:
+    if complete:
         ui.show_success(f"Rollback of '{target.id}' completed successfully.")
+    elif rollback_result.all_succeeded:
+        ui.show_warning(
+            f"Rollback is incomplete: {len(refused)} stored command(s) were not run, "
+            "and spec.json was not changed."
+        )
+        further_back()
+        raise typer.Exit(1)
     else:
         ui.show_warning(
             "Rollback completed with errors. Some commands failed — check output above."
         )
         if rollback_result.first_error:
             ui.show_info(f"First error: {rollback_result.first_error.stderr[:200]}")
+        further_back()
         raise typer.Exit(1)
 
 
@@ -1145,6 +1348,22 @@ def envs() -> None:
 # ── use ────────────────────────────────────────────────────────
 
 
+def _check_readable(env_path: Path) -> None:
+    """Raise PermissionError if *env_path*, or the folder holding it, cannot be read.
+
+    Path.is_dir() does not tell: up to Python 3.13 it raises for a folder that
+    cannot be searched, from 3.14 on it returns False. So access is asked for.
+    """
+    for folder in (env_path.parent, env_path):
+        if os.path.isdir(folder) and not os.access(folder, os.R_OK | os.X_OK):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(folder))
+
+
+def _cannot_read(error: OSError, env_path: Path) -> str:
+    """What could not be read, and why: an OSError need not have a reason."""
+    return f"{error.filename or env_path} cannot be read: {error.strerror or error}"
+
+
 @app.command()
 def use(
     env_name: str = typer.Argument(..., help="Name of the environment to activate"),
@@ -1155,15 +1374,19 @@ def use(
     envs_dir = Path.home() / ".shellock" / "envs"
     env_path = envs_dir / env_name
 
-    if not env_path.is_dir():
-        ui.show_error(f"Environment '{env_name}' not found.")
-        if envs_dir.is_dir():
-            available = [d.name for d in envs_dir.iterdir() if d.is_dir()]
-            if available:
-                ui.show_info(f"Available: {', '.join(available)}")
-        raise typer.Exit(1)
-
-    ui.show_env_details(env_path)
+    try:
+        _check_readable(env_path)
+        if not env_path.is_dir():
+            ui.show_error(f"Environment '{env_name}' not found.")
+            if envs_dir.is_dir():
+                available = [d.name for d in envs_dir.iterdir() if d.is_dir()]
+                if available:
+                    ui.show_info(f"Available: {', '.join(available)}")
+            raise typer.Exit(1)
+        ui.show_env_details(env_path)
+    except OSError as error:
+        ui.show_error(_cannot_read(error, env_path))
+        raise typer.Exit(1) from None
     _activate_env(env_name, str(env_path))
 
 
@@ -1178,11 +1401,21 @@ def destroy(
     """Remove a Shellock environment permanently."""
     import shutil as _shutil
     from shellock_core.core import ui
+    from shellock_core.core.environments import env_entry
 
-    envs_dir = Path.home() / ".shellock" / "envs"
-    env_path = envs_dir / env_name
+    env_path = env_entry(env_name)
+    if env_path is None:
+        ui.show_error(f"'{env_name}' is not the name of an environment. Nothing was removed.")
+        ui.show_info("See the names with: shellock envs")
+        raise typer.Exit(1)
 
-    if not env_path.is_dir():
+    try:
+        _check_readable(env_path)
+        found = env_path.is_dir()
+    except OSError as error:
+        ui.show_error(_cannot_read(error, env_path) + " Nothing was removed.")
+        raise typer.Exit(1) from None
+    if not found:
         ui.show_error(f"Environment '{env_name}' not found.")
         raise typer.Exit(1)
 
@@ -1196,7 +1429,12 @@ def destroy(
             ui.show_info("Cancelled.")
             raise typer.Exit(0)
 
-    _shutil.rmtree(env_path)
+    try:
+        _shutil.rmtree(env_path)
+    except OSError as error:
+        ui.show_error(f"'{env_name}' was not removed completely: "
+                      f"{error.strerror or error} ({error.filename or env_path})")
+        raise typer.Exit(1) from None
     ui.show_success(f"Environment '{env_name}' removed.")
 
 
@@ -1261,36 +1499,54 @@ def info(
 ) -> None:
     """Show detailed info about an environment."""
     from shellock_core.core import registry, ui
+    from shellock_core.core.environments import is_trusted, real_env
 
     if env_name:
         env_path = Path.home() / ".shellock" / "envs" / env_name
     else:
         cwd = os.getcwd()
         spec = registry.load_spec(cwd)
-        if spec and spec.env_path:
-            env_path = Path(spec.env_path)
+        real = real_env(spec.env_path) if spec and spec.env_path else None
+        if real:
+            env_path = Path(real)
             env_name = spec.env_id
         else:
             ui.show_error("No environment found. Provide a name or run from a Shellock project.")
             raise typer.Exit(1)
 
-    if not env_path.is_dir():
-        ui.show_error(f"Environment '{env_name}' not found at {env_path}")
-        raise typer.Exit(1)
-
-    ui.show_env_details(env_path)
+    lock_file = env_path / "shellock.lock"
+    try:
+        _check_readable(env_path)
+        if not env_path.is_dir():
+            ui.show_error(f"Environment '{env_name}' not found at {env_path}")
+            raise typer.Exit(1)
+        # Listing packages runs the environment's pip
+        run_pip = is_trusted(env_path)
+        ui.show_env_details(env_path, run_pip=run_pip)
+    except OSError as error:
+        ui.show_error(_cannot_read(error, env_path))
+        raise typer.Exit(1) from None
+    if not run_pip:
+        ui.show_info("Packages are not listed: this environment is not in ~/.shellock/envs.")
 
     # Show lock file info if present
-    lock_file = env_path / "shellock.lock"
-    if lock_file.exists():
+    try:
+        if not lock_file.exists():
+            return
+        if not lock_file.is_file():
+            raise ValueError("it is not a file")
         import json as _json
-        lock_data = _json.loads(lock_file.read_text())
-        pkgs = lock_data.get("packages", {})
-        ui.show_info(f"Locked packages: {len(pkgs)}")
-        for name, ver in list(pkgs.items())[:10]:
-            ui.show_info(f"  {name}=={ver}")
-        if len(pkgs) > 10:
-            ui.show_info(f"  ... and {len(pkgs) - 10} more")
+        pkgs = _json.loads(lock_file.read_text()).get("packages", {})
+        locked = list(pkgs.items())
+    except (OSError, ValueError, AttributeError, RecursionError) as error:
+        ui.show_error(f"{lock_file} cannot be read: {error}")
+        raise typer.Exit(1) from None
+    ui.show_info(f"Locked packages: {len(pkgs)}")
+    for name, ver in locked[:10]:
+        # one line each, whatever the file puts in a name
+        ui.show_info(f"  {ui.visible(name)}=={ui.visible(ver)}")
+    if len(pkgs) > 10:
+        ui.show_info(f"  ... and {len(pkgs) - 10} more")
 
 
 # ── generate ───────────────────────────────────────────────────
@@ -1313,6 +1569,7 @@ def dockerfile(
         ui.show_error("No Shellock environment found. Run 'shellock init' first.")
         raise typer.Exit(1)
 
+    _check_file_values(spec, variables=True)
     lines = []
     if spec.module == "python":
         py_ver = _file_python(spec)
@@ -1322,7 +1579,7 @@ def dockerfile(
         if spec.packages:
             lines.append(f"RUN pip install --no-cache-dir {_file_packages(spec)}")
         for key, val in spec.env_vars.items():
-            lines.append(f"ENV {key}={val}")
+            lines.append(f"ENV {key}={_file_value(val)}")
         lines.append('CMD ["python", "app.py"]')
     elif spec.module == "node":
         lines.append("FROM node:lts-slim")
@@ -1331,14 +1588,14 @@ def dockerfile(
         lines.append("RUN npm ci")
         lines.append("COPY . .")
         for key, val in spec.env_vars.items():
-            lines.append(f"ENV {key}={val}")
+            lines.append(f"ENV {key}={_file_value(val)}")
         lines.append('CMD ["node", "index.js"]')
     else:
         ui.show_error(f"Dockerfile generation not supported for module '{spec.module}'")
         raise typer.Exit(1)
 
     content = "\n".join(lines) + "\n"
-    Path(output).write_text(content)
+    _write_generated(output, content)
     ui.show_success(f"Generated {output}")
     for line in lines:
         ui.show_info(f"  {line}")
@@ -1358,6 +1615,7 @@ def ci(
         ui.show_error("No Shellock environment found. Run 'shellock init' first.")
         raise typer.Exit(1)
 
+    _check_file_values(spec)
     if provider == "github":
         out_path = output or ".github/workflows/ci.yml"
         content = _generate_github_ci(spec)
@@ -1368,9 +1626,65 @@ def ci(
         ui.show_error(f"Unknown CI provider: {provider}. Use 'github' or 'gitlab'.")
         raise typer.Exit(1)
 
-    Path(out_path).parent.mkdir(parents=True, exist_ok=True)
-    Path(out_path).write_text(content)
+    _write_generated(out_path, content)
     ui.show_success(f"Generated {out_path}")
+
+
+def _check_file_values(spec: "EnvSpec", variables: bool = False) -> None:
+    """Stop before a saved value can start a line of its own in a generated file.
+
+    A leading "-" would be read by pip as an option, "${{" by GitHub as an
+    expression.
+    """
+    from shellock_core.core import ui
+
+    bad = [("package", text) for text in (p.to_install_string() for p in spec.packages)
+           if not text.isprintable() or text.startswith("-") or "$" in text]
+    if variables:
+        bad += [("variable name", key) for key in spec.env_vars
+                if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key)]
+        bad += [("value of", key) for key, value in spec.env_vars.items()
+                if not value.isprintable()]
+    if bad:
+        kind, text = bad[0]
+        ui.show_error(
+            f"Not written: the {kind} {ascii(text)} in .shellock/spec.json cannot "
+            "go into a file as it is."
+        )
+        raise typer.Exit(1)
+
+
+def _file_value(value: str) -> str:
+    """A variable's value for a Dockerfile's ENV, read back exactly as it is."""
+    if re.fullmatch(r"[A-Za-z0-9_./:@%+,=-]+", value):
+        return value
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$")
+    return f'"{escaped}"'
+
+
+def _write_generated(path: str, content: str) -> None:
+    """Write a generated file inside the project, never through a link."""
+    from shellock_core.core import ui
+
+    root = os.path.realpath(os.getcwd())
+    named = os.path.join(root, path)
+    target = os.path.normpath(named)
+    plain = (
+        os.path.normcase(os.path.realpath(named)) == os.path.normcase(target)
+        and os.path.normcase(target).startswith(os.path.normcase(os.path.join(root, "")))
+        # a second name for a file that may be anywhere
+        and not (os.path.isfile(target) and os.stat(target).st_nlink > 1)
+    )
+    if not plain:
+        ui.show_error(f"Not written: {path} is a link or is outside this project.")
+        raise typer.Exit(1)
+    try:
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        # as bytes, so the locale cannot fail after the old file is emptied
+        Path(target).write_bytes(content.encode("utf-8"))
+    except OSError as error:
+        ui.show_error(f"Not written: {path}: {error.strerror}.")
+        raise typer.Exit(1) from None
 
 
 def _file_python(spec: "EnvSpec") -> str:
@@ -1476,8 +1790,7 @@ def uninstall(
 ) -> None:
     """Remove Shellock global data and uninstall the package."""
     import shutil as _shutil
-    import subprocess as _subprocess
-    from shellock_core.core import ui
+    from shellock_core.core import programs, ui
 
     shellock_dir = Path.home() / ".shellock"
     local_dir = Path(os.getcwd()) / ".shellock"
@@ -1522,7 +1835,7 @@ def uninstall(
     # ── Uninstall the pip package ────────────────────────────────
     ui.show_info("Running: pip uninstall -y shellock")
     try:
-        proc = _subprocess.run(
+        proc = programs.run(
             ["pip", "uninstall", "-y", "shellock"],
             capture_output=True,
             text=True,

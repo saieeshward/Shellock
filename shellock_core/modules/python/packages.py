@@ -282,7 +282,7 @@ def resolve_import(module_name: str, project_path: str = ".") -> dict[str, Any]:
     top = parts[0]
 
     if top == "pip":
-        return _advice("This Python has no pip.", manual=["python3 -m ensurepip --upgrade"])
+        return _advice("This Python has no pip.", manual=["python3 -I -m ensurepip --upgrade"])
     if top == "distutils":
         return _install(
             "setuptools",
@@ -468,8 +468,11 @@ def _screen_command(
         return None, refused, []
 
     if module == "python" and words and _PYTHON.fullmatch(words[0]):
+        if words[1:2] == ["-I"]:
+            del words[1]
         if len(words) == 4 and words[1:3] == ["-m", "venv"] and words[3] in _VENV_FOLDERS:
-            return join(words), "", []
+            # -I: Python must not import "venv" from the project folder
+            return join([words[0], "-I", *words[1:]]), "", []
         if words[1:3] == ["-m", "pip"]:
             words = ["pip", *words[3:]]
     if module == "python" and words and words[0] == "pip3":
